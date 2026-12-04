@@ -474,8 +474,9 @@ class PDFExporter:
         project.layoutManager().addLayout(composition)
         layout = manager.layoutByName(template_name)
 
-        # retrieve map item and set extent to waku
+        # The frame extent is expressed in the frame layer's CRS.
         map_item = layout.itemById("tcg_map")
+        map_item.setCrs(waku_lyr.crs())
         map_item.zoomToExtent(waku_lyr.extent())
 
         # retrieve text object and set text

@@ -179,14 +179,25 @@ def _move_layer_node(layer, target_group, index=None):
     node = root.findLayer(layer.id())
     if node is None:
         return
-    if node.parent() is target_group and index is None:
-        return
+    parent = node.parent()
+    if parent is target_group:
+        if index is None:
+            return
+        children = parent.children()
+        current_index = children.index(node)
+        index = min(index, len(children) - 1)
+        if current_index == index:
+            return
+        if current_index < index:
+            index += 1
+
     cloned_node = node.clone()
-    node.parent().removeChildNode(node)
+    # Keep a node in the tree while moving, so QGIS keeps the layer registered.
     if index is None:
         target_group.addChildNode(cloned_node)
     else:
         target_group.insertChildNode(index, cloned_node)
+    parent.removeChildNode(node)
 
 
 def configure_hmg_layer_tree() -> None:
