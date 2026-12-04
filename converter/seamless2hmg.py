@@ -429,7 +429,7 @@ def seamless2hmg_kosui(
 
     # Processing feedback
     def progress_changed(progress):
-        progressbar.setValue(progress)
+        progressbar.setValue(int(progress))
 
     f = QgsProcessingFeedback()
     f.progressChanged.connect(progress_changed)
