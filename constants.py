@@ -62,3 +62,5 @@ inactive_hazards_ui_names = [
     "custom",
 ]
 MAP_MIN_VALUE = 0.001
+
+HILLSHADE_OPACITY = 0.2  # 透過率80%

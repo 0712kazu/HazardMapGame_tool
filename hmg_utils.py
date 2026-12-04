@@ -15,6 +15,8 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QPainter
 from qgis.utils import iface
 
+from constants import HILLSHADE_OPACITY
+
 
 def unpack_zips_from_dir(target_dir: str, extracted_dir: str):
     """unpack all zip files in target_dir to extract_dir"""
@@ -204,7 +206,7 @@ def configure_hmg_layer_tree() -> None:
     """HMGレイヤーを用途別に整理し、最終確認向けの表示へ統一する。
 
     HMG以外のレイヤーは削除せず非表示にする。背景は陰影図を標準地図より
-    上に置き、乗算・不透明度80%で表示する。
+    上に置き、乗算・透過率80%で表示する。
     """
 
     project = QgsProject.instance()
@@ -261,7 +263,7 @@ def configure_hmg_layer_tree() -> None:
     hillshade_layers = project.mapLayersByName("basemap_hillshade")
     if hillshade_layers:
         hillshade = hillshade_layers[0]
-        hillshade.setOpacity(0.8)
+        hillshade.setOpacity(HILLSHADE_OPACITY)
         try:
             multiply_mode = QPainter.CompositionMode.CompositionMode_Multiply
         except AttributeError:

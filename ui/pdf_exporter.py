@@ -508,7 +508,7 @@ class PDFExporter:
         hillshade_layers = QgsProject.instance().mapLayersByName("basemap_hillshade")
         if hillshade_layers:
             hillshade = hillshade_layers[0]
-            hillshade.setOpacity(0.8)
+            hillshade.setOpacity(constants.HILLSHADE_OPACITY)
             try:
                 multiply_mode = QPainter.CompositionMode.CompositionMode_Multiply
             except AttributeError:

@@ -271,8 +271,8 @@ def set_hmg02_base_hillshade(
         ]
     )
 
-    gsi_std_lyr.setOpacity(0.5)
-    gsi_hillshade_lyr.setOpacity(0.5)
+    gsi_std_lyr.setOpacity(1.0)
+    gsi_hillshade_lyr.setOpacity(constants.HILLSHADE_OPACITY)
 
 
 def set_hmg03_tile(gsi_std_lyr: QgsRasterLayer) -> None:
