@@ -349,6 +349,9 @@ def set_hmg05_elev(gsi_std_lyr: QgsRasterLayer, gsi_relief_lyr: QgsRasterLayer) 
 
     gsi_std_lyr.setOpacity(1.0)
     gsi_relief_lyr.setOpacity(constants.RELIEF_OPACITY)
+    gsi_relief_lyr.setBlendMode(
+        QPainter.CompositionMode.CompositionMode_SourceOver
+    )
 
 
 def set_hmg06_slope(
