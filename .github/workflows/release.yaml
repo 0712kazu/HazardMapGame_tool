@@ -19,6 +19,8 @@ jobs:
           -ve './.vscode' \
           -ve '__pycache__/' \
           -ve './tests' \
+          -ve '^./legacy/' \
+          -ve '^./doc/spec/legacy-perl-comparison\.md$' \
           -ve './pyproject.toml' \
           -ve './poetry.toml' \
           -ve './poetry.lock' | xargs -I src cp --parents src ${{env.PLUGIN_NAME}}
