@@ -337,7 +337,7 @@ def set_hmg04_landuse(gsi_std_lyr: QgsRasterLayer) -> list:
 
 
 def set_hmg05_elev(gsi_std_lyr: QgsRasterLayer, gsi_relief_lyr: QgsRasterLayer) -> None:
-    # HMG05_elev: elevation, gsi_standard 50%, coloured elevation, hillshade
+    # Overlay the colored elevation on the standard map.
     _display_only_layers(
         [
             "mesh_score",
@@ -347,8 +347,8 @@ def set_hmg05_elev(gsi_std_lyr: QgsRasterLayer, gsi_relief_lyr: QgsRasterLayer) 
         ]
     )
 
-    gsi_std_lyr.setOpacity(0.5)
-    gsi_relief_lyr.setOpacity(1)
+    gsi_std_lyr.setOpacity(1.0)
+    gsi_relief_lyr.setOpacity(constants.RELIEF_OPACITY)
 
 
 def set_hmg06_slope(

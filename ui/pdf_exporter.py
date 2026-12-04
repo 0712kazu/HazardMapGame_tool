@@ -343,7 +343,7 @@ class PDFExporter:
                 missing_layers.extend(miss_lyrs)
                 self._export_pdf(f"{file_prefix}_HMG04_use.pdf")
 
-            # HMG05_elev: elevation, gsi_standard 50%, coloured elevation, hillshade
+            # HMG05_elev: standard map with a colored elevation overlay
             if self.main.checkBox_hmg05.isChecked():
                 set_hmg05_elev(gsi_std_lyr, gsi_relief_lyr)
                 self._export_pdf(f"{file_prefix}_HMG05_elev.pdf")

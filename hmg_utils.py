@@ -15,7 +15,7 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QPainter
 from qgis.utils import iface
 
-from constants import HILLSHADE_OPACITY
+from constants import HILLSHADE_OPACITY, RELIEF_OPACITY
 
 
 def unpack_zips_from_dir(target_dir: str, extracted_dir: str):
@@ -256,6 +256,7 @@ def configure_hmg_layer_tree() -> None:
     relief_layers = project.mapLayersByName("basemap_relief")
     if relief_layers:
         relief = relief_layers[0]
+        relief.setOpacity(RELIEF_OPACITY)
         node = root.findLayer(relief.id())
         node.setItemVisibilityChecked(False)
         _move_layer_node(relief, background_group, 1)
