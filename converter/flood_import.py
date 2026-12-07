@@ -10,43 +10,13 @@ from converter.inundation_categories import (
     FLOOD_V2_FIELDS,
     FLOOD_V2_LEGACY_FIELDS,
 )
+from converter.vector_import import translate_to_gpkg
 from hmg_utils import extract_sjis_zip
 
 _DEPTH_FIELDS = {
     field.lower()
     for field in (*FLOOD_V1_FIELDS, *FLOOD_V2_FIELDS, *FLOOD_V2_LEGACY_FIELDS)
 }
-
-
-def _translate(destination, source, layer_name):
-    append = destination.exists()
-    target_crs = "EPSG:4326"
-    if append:
-        target = gdal.OpenEx(str(destination), gdal.OF_VECTOR)
-        if target is None:
-            raise ValueError(f"洪水データの出力先を開けません: {destination.name}")
-        target_layer = target.GetLayerByName(layer_name)
-        if target_layer is None:
-            raise ValueError(f"洪水レイヤーが見つかりません: {layer_name}")
-        projection = target_layer.GetSpatialRef()
-        if projection is not None:
-            target_crs = projection.ExportToWkt()
-        projection = target_layer = target = None
-    result = gdal.VectorTranslate(
-        str(destination), source,
-        format="GPKG",
-        layerName=layer_name,
-        accessMode="append" if append else None,
-        addFields=append,
-        geometryType="PROMOTE_TO_MULTI",
-        dstSRS=target_crs,
-        makeValid=True,
-        transactionSize="unlimited",
-        options=["-unsetFid"],
-    )
-    if result is None:
-        raise ValueError(gdal.GetLastErrorMsg() or "洪水データの取り込みに失敗しました。")
-    result.FlushCache()
 
 
 def import_flood_files(root_directory, output_path):
@@ -80,11 +50,11 @@ def import_flood_files(root_directory, output_path):
                 layer = None
                 # Distribution ZIPs can include duration and building damage layers.
                 if _DEPTH_FIELDS.intersection(fields):
-                    _translate(staged, source, destination.stem)
+                    translate_to_gpkg(staged, source, destination.stem, "洪水")
 
         if not staged.exists():
             raise ValueError("洪水フォルダーに浸水区分を持つGeoJSONまたはシェープファイルがありません。")
         if destination.exists():
-            _translate(destination, str(staged), destination.stem)
+            translate_to_gpkg(destination, str(staged), destination.stem, "洪水")
         else:
             staged.replace(destination)

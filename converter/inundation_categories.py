@@ -6,6 +6,8 @@
 
 from collections import Counter
 from numbers import Number
+import re
+import unicodedata
 
 
 FLOOD_V1_FIELDS = ("A31_001",)
@@ -98,6 +100,31 @@ TSUNAMI_DEPTHS = {
     "15m以上 〜 20m未満": 17.5,
     "20m以上 〜 50m未満": 35,
 }
+
+def _tsunami_label_key(label):
+    label = unicodedata.normalize("NFKC", label)
+    label = re.sub(r"[\s〜～~]", "", label)
+    return re.sub(r"(\d+)\.0+(?=m)", r"\1", label)
+
+
+def tsunami_category_depths(values):
+    """Match equivalent spellings while preserving the existing depth table."""
+    depths_by_key = {}
+    for label, depth in TSUNAMI_DEPTHS.items():
+        depths_by_key.setdefault(_tsunami_label_key(label), set()).add(depth)
+    depths = dict(TSUNAMI_DEPTHS)
+    values = list(values)
+    for label in set(values) - depths.keys():
+        if not isinstance(label, str):
+            continue
+        matches = depths_by_key.get(_tsunami_label_key(label), set())
+        if len(matches) == 1:
+            depths[label] = next(iter(matches))
+        elif _is_zero(_tsunami_label_key(label)):
+            depths[label] = 0.0
+    validate_categories("津波", "A40_003", values, depths)
+    return {label: 0.0 if _is_zero(label) else depths[label] for label in set(values) if label is not None}
+
 
 STORM_SURGE_DEPTHS = {
     "0.3m未満": 0.1,

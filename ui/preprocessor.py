@@ -31,6 +31,7 @@ from constants import (
     OUTPUT_DIR,
 )
 from converter.flood_import import import_flood_files
+from converter.tsunami_import import import_tsunami_files
 from hmg_utils import (
     get_shapefiles_from_dir,
     unpack_zips_from_dir,
@@ -254,26 +255,17 @@ class Preprocessor:
         self.seamless_processed.append(SEAMLESS_FILE_SEDIMENTS)
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "津波フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
+        output_path = os.path.join(output_directory, SEAMLESS_FILE_TSUNAMI)
+        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
+            None,
+            "確認",
+            "既存のa40_tsunami.gpkgに津波データを追加します。続けてもよろしいですか?",
+            QMessageBox.Yes,
+            QMessageBox.No,
+        ):
             return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
 
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_TSUNAMI)
-        )
-
-        shutil.rmtree(extracted_dir)
+        import_tsunami_files(root_directory, output_path)
         self.seamless_processed.append(SEAMLESS_FILE_TSUNAMI)
 
     def preprocess_jisuberi(self, root_directory: str, output_directory: str):

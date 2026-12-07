@@ -32,9 +32,10 @@ from converter.inundation_categories import (
     FLOOD_V2_FIELDS,
     FLOOD_V2_LEGACY_FIELDS,
     STORM_SURGE_DEPTHS,
-    TSUNAMI_DEPTHS,
+    tsunami_category_depths,
     validate_categories,
 )
+from converter.tsunami_import import TSUNAMI_EDITION_FIELD
 from hmg_utils import add_to_map, remove_layer
 
 
@@ -440,9 +441,8 @@ def _make_depth_sql(kozui_layer: QgsVectorLayer, source_name=None) -> str:
     )
 
 
-def _projected_flood_depth(history, extent, feedback):
-    crs = QgsCoordinateReferenceSystem("EPSG:3857")
-    frame = QgsVectorLayer("Polygon?crs=EPSG:3857", "flood_extent", "memory")
+def _clip_area_history(history, extent, feedback):
+    frame = QgsVectorLayer("Polygon?crs=EPSG:3857", "hazard_extent", "memory")
     feature = QgsFeature(frame.fields())
     feature.setGeometry(QgsGeometry.fromRect(extent))
     frame.dataProvider().addFeatures([feature])
@@ -462,16 +462,18 @@ def _projected_flood_depth(history, extent, feedback):
         feedback=feedback,
     )["OUTPUT"]
     if clipped.featureCount() == 0:
-        return QgsVectorLayer("Polygon?crs=EPSG:3857&field=depth:double", "flood_depth", "memory")
-
-    fixed = processing.run(
+        return clipped
+    return processing.run(
         "native:fixgeometries", {"INPUT": clipped, "METHOD": 1, "OUTPUT": "TEMPORARY_OUTPUT"},
         feedback=feedback,
     )["OUTPUT"]
+
+
+def _standardize_flood_depth(fixed, feedback):
     project = QgsProject.instance()
     project.addMapLayer(fixed, False)
     try:
-        standard = processing.run(
+        return processing.run(
             "qgis:executesql",
             {"INPUT_DATASOURCES": [fixed], "INPUT_QUERY": _make_depth_sql(fixed, "input1"),
              "OUTPUT": "TEMPORARY_OUTPUT"},
@@ -479,11 +481,34 @@ def _projected_flood_depth(history, extent, feedback):
         )["OUTPUT"]
     finally:
         project.removeMapLayer(fixed.id())
-    return processing.run(
-        "native:reprojectlayer",
-        {"INPUT": standard, "TARGET_CRS": crs, "OUTPUT": "TEMPORARY_OUTPUT"},
-        feedback=feedback,
-    )["OUTPUT"]
+
+
+def _standardize_tsunami_depth(layer, feedback):
+    field = layer.fields().lookupField("A40_003")
+    if field == -1:
+        raise ValueError("津波の浸水区分フィールド「A40_003」が見つかりません。")
+    edition = layer.fields().lookupField(TSUNAMI_EDITION_FIELD)
+    records = [(feature, feature[field]) for feature in layer.getFeatures()]
+    depths = tsunami_category_depths(None if label == NULL else label for _, label in records)
+    standard = QgsVectorLayer(
+        f"MultiPolygon?field=depth:double&field={TSUNAMI_EDITION_FIELD}:integer",
+        "tsunami_depth", "memory",
+    )
+    standard.setCrs(layer.crs())
+    features = []
+    for record, category in records:
+        if category == NULL:
+            continue
+        feature = QgsFeature(standard.fields())
+        geometry = record.geometry()
+        geometry.convertToMultiType()
+        feature.setGeometry(geometry)
+        feature.setAttributes([depths[category], record[edition] if edition >= 0 else NULL])
+        features.append(feature)
+    if features and not standard.dataProvider().addFeatures(features)[0]:
+        raise ValueError("津波の浸水深レイヤーを作成できませんでした。")
+    standard.updateExtents()
+    return standard
 
 
 def seamless2hmg_kosui(
@@ -492,9 +517,19 @@ def seamless2hmg_kosui(
     mesh_lyr: QgsVectorLayer,
     qgis_iface: QgisInterface,
 ) -> QgsVectorLayer:
+    return _area_weighted_hazard(
+        kozui_lyr, waku_lyr, mesh_lyr, qgis_iface,
+        field=constants.field_kozui, hazard="洪水", standardize=_standardize_flood_depth,
+    )
+
+
+def _area_weighted_hazard(
+    history, waku_lyr, mesh_lyr, qgis_iface, *, field, hazard, standardize,
+    edition_field=None, scale=1.0, display_depth_field="depth",
+):
     message_bar = qgis_iface.messageBar()
     message_bar.clearWidgets()
-    progress_message = message_bar.createMessage("洪水", "履歴から20m処理用データを準備しています")
+    progress_message = message_bar.createMessage(hazard, "履歴から20m処理用データを準備しています")
     progress_bar = QProgressBar(progress_message)
     progress_bar.setRange(0, 0)
     progress_message.layout().addWidget(progress_bar)
@@ -503,53 +538,71 @@ def seamless2hmg_kosui(
         extent = QgsRectangle(waku_lyr.extent())
         extent.combineExtentWith(mesh_lyr.extent())
         extent = flood_area.aligned_extent(extent)
-        revision = flood_area.history_revision(kozui_lyr)
+        revision = flood_area.history_revision(history)
         cache_file = None
         cached = None
         if revision is not None:
             key = sha256(repr((flood_area.CACHE_VERSION, revision, extent.toString())).encode()).hexdigest()
             profile = Path(QgsApplication.qgisSettingsDirPath())
-            cache_file = profile / "hmg" / "flood_area" / f"{key}.gpkg"
+            cache_file = profile / "hmg" / f"{field}_area" / f"{key}.gpkg"
             if cache_file.is_file():
                 cached = flood_area.cached_layers(cache_file)
 
         feedback = QgsProcessingFeedback()
         if cached is None:
-            standardized = _projected_flood_depth(kozui_lyr, extent, feedback)
-            depths = flood_area.maximum_depth_areas(standardized)
+            clipped = _clip_area_history(history, extent, feedback)
+            if clipped.featureCount():
+                standardized = processing.run(
+                    "native:reprojectlayer",
+                    {"INPUT": standardize(clipped, feedback),
+                     "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:3857"),
+                     "OUTPUT": "TEMPORARY_OUTPUT"},
+                    feedback=feedback,
+                )["OUTPUT"]
+            else:
+                standardized = QgsVectorLayer(
+                    "Polygon?crs=EPSG:3857&field=depth:double", "empty_depth", "memory"
+                )
+            depths = flood_area.maximum_depth_areas(standardized, edition_field)
             cells = flood_area.volume_cells(depths, extent)
             if cache_file is not None:
-                if flood_area.history_revision(kozui_lyr) != revision:
-                    raise ValueError("洪水の履歴データが計算中に更新されました。リスク値を再計算してください。")
+                if flood_area.history_revision(history) != revision:
+                    raise ValueError(f"{hazard}の履歴データが計算中に更新されました。リスク値を再計算してください。")
                 flood_area.save_cache(cache_file, cells, depths)
                 cached = flood_area.cached_layers(cache_file)
                 if cached is None:
-                    raise ValueError("保存した洪水の処理用データを読み込めませんでした。")
+                    raise ValueError(f"保存した{hazard}の処理用データを読み込めませんでした。")
         if cached is not None:
             # Run both the initial calculation and recalculations on the
             # persisted GeoPackage so their risk values are reproducible.
             cells, depths = cached
 
-        # Keep the PDF/map flood layer as actual depth polygons within the board.
-        display_name = f"seamless_{constants.field_kozui}"
+        # Keep the PDF/map layer as actual depth polygons within the board.
+        display_name = f"seamless_{field}"
         display = processing.run(
             "native:clip", {"INPUT": depths, "OVERLAY": waku_lyr, "OUTPUT": "TEMPORARY_OUTPUT"},
             feedback=feedback,
         )["OUTPUT"]
+        if display_depth_field != "depth":
+            display = processing.run(
+                "native:renametablefield",
+                {"INPUT": display, "FIELD": "depth", "NEW_NAME": display_depth_field,
+                 "OUTPUT": "TEMPORARY_OUTPUT"},
+                feedback=feedback,
+            )["OUTPUT"]
         result = mesh_lyr.materialize(QgsFeatureRequest())
         provider = result.dataProvider()
-        field = constants.field_kozui
         if result.fields().indexFromName(field) == -1:
             if not provider.addAttributes([QgsField(field, QMetaType.Type.Double)]):
-                raise ValueError("洪水のリスク値フィールドを作成できませんでした。")
+                raise ValueError(f"{hazard}のリスク値フィールドを作成できませんでした。")
             result.updateFields()
         index = result.fields().indexFromName(field)
         values = flood_area.apportioned_depths(cells, result)
-        if values and not provider.changeAttributeValues({fid: {index: value} for fid, value in values.items()}):
-            raise ValueError("洪水のリスク値を保存できませんでした。")
+        if values and not provider.changeAttributeValues({fid: {index: value * scale} for fid, value in values.items()}):
+            raise ValueError(f"{hazard}のリスク値を保存できませんでした。")
         result = _adjust_inland_score(result, field)
-        if revision is not None and flood_area.history_revision(kozui_lyr) != revision:
-            raise ValueError("洪水の履歴データが計算中に更新されました。リスク値を再計算してください。")
+        if revision is not None and flood_area.history_revision(history) != revision:
+            raise ValueError(f"{hazard}の履歴データが計算中に更新されました。リスク値を再計算してください。")
         remove_layer(display_name)
         add_to_map(display, display_name)
         return result
@@ -645,58 +698,18 @@ def seamless2hmg_sediments(
     return inland_calculated_mesh
 
 
-def _make_tsunami_rank_sql() -> str:
-    height = "A40_003"
-    sql = "CASE "
-    sql += f'WHEN "{height}" IS NULL THEN 0 '
-    sql += f'WHEN "{height}" IN (0, \'0\', \'0.0\') THEN 0 '
-    for category, depth in TSUNAMI_DEPTHS.items():
-        sql += f'WHEN "{height}" = \'{category}\' THEN {depth} '
-    sql += "ELSE NULL END"
-    return sql
-
-
 def seamless2hmg_tsunami(
-    tsunami_lyr: QgsVectorLayer, mesh_lyr: QgsVectorLayer, waku_lyr: QgsVectorLayer
+    tsunami_lyr: QgsVectorLayer,
+    mesh_lyr: QgsVectorLayer,
+    waku_lyr: QgsVectorLayer,
+    qgis_iface: QgisInterface,
 ) -> QgsVectorLayer:
-    # extract intersected polygons to avoid clip intersect error
-    tsunami_clipped = _clip_with_valid_geometries(tsunami_lyr, waku_lyr)
-
-    # Handle when there is no cliped features
-    if tsunami_clipped.featureCount() == 0:
-        tsunami_mesh = _handle_zero_polygon_hazard(mesh_lyr, constants.field_tsunami)
-        return tsunami_mesh
-
-    _validate_layer_categories(
-        tsunami_clipped, "津波", "A40_003", TSUNAMI_DEPTHS.keys()
+    return _area_weighted_hazard(
+        tsunami_lyr, waku_lyr, mesh_lyr, qgis_iface,
+        field=constants.field_tsunami, hazard="津波", standardize=_standardize_tsunami_depth,
+        edition_field=TSUNAMI_EDITION_FIELD, scale=flood_area.CELL_AREA,
+        display_depth_field="h_tsunami",
     )
-
-    # calculate tsunami rank according to height
-    tsunami_value_field = "h_tsunami"
-    tsunami_ranked = processing.run(
-        "native:fieldcalculator",
-        {
-            "INPUT": tsunami_clipped,
-            "FIELD_NAME": tsunami_value_field,
-            "FIELD_TYPE": 0,
-            "FIELD_LENGTH": 0,
-            "FIELD_PRECISION": 0,
-            "FORMULA": _make_tsunami_rank_sql(),
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    add_to_map(tsunami_ranked, f"seamless_{constants.field_tsunami}")
-
-    sum_surface_mesh = _sum_surfaces_intersect_meshes(
-        tsunami_ranked, mesh_lyr, constants.field_tsunami, tsunami_value_field
-    )
-
-    inland_calculated_mesh = _adjust_inland_score(
-        sum_surface_mesh, constants.field_tsunami
-    )
-
-    return inland_calculated_mesh
 
 
 def _make_storm_surge_rank_sql() -> str:

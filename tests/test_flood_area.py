@@ -45,3 +45,26 @@ def test_empty_flood_history_still_materializes_zero_risk(qgis_app):
     mesh = _rectangles("id", [((0, 0, 20, 20), 1)])
     assert cells.featureCount() == 0
     assert list(apportioned_depths(cells, mesh).values()) == [0.0]
+
+
+def test_newest_edition_overrides_deeper_older_and_undated_areas(qgis_app):
+    from qgis.PyQt.QtCore import QMetaType
+    from qgis.core import QgsField
+
+    history = _rectangles("depth", [
+        ((0, 0, 20, 20), 9), ((0, 0, 20, 20), 5),
+        ((0, 0, 10, 20), 2), ((0, 0, 5, 20), 0), ((20, 0, 40, 20), 7),
+    ])
+    assert history.dataProvider().addAttributes([QgsField("edition", QMetaType.Type.Int)])
+    history.updateFields()
+    years = [None, 2021, 2023, 2024, None]
+    assert history.dataProvider().changeAttributeValues({
+        feature.id(): {1: year} for feature, year in zip(history.getFeatures(), years)
+    })
+    depths = maximum_depth_areas(history, "edition")
+    assert {(f["depth"], f.geometry().area()) for f in depths.getFeatures()} == {
+        (2, 100), (5, 200), (7, 400),
+    }
+    cells = volume_cells(depths, QgsRectangle(0, 0, 40, 20))
+    dry = _rectangles("id", [((0, 0, 5, 20), 1)])
+    assert list(apportioned_depths(cells, dry).values()) == [0.0]

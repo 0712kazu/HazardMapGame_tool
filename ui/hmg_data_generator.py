@@ -549,7 +549,7 @@ class HMGDataGenerator:
                     "ogr",
                 )
                 if tsunami_lyr:
-                    mesh_lyr = seamless2hmg_tsunami(tsunami_lyr, mesh_lyr, waku_lyr)
+                    mesh_lyr = seamless2hmg_tsunami(tsunami_lyr, mesh_lyr, waku_lyr, iface)
                     hmg_processed.append(constants.field_tsunami)
 
             # 地すべり

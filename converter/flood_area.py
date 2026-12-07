@@ -79,22 +79,33 @@ def _make_feature(layer, geometry, attributes):
     return feature
 
 
-def maximum_depth_areas(depth_layer):
-    """Keep each location once, assigned to the highest depth across the history."""
+def maximum_depth_areas(depth_layer, edition_field=None):
+    """Assign each location to the newest edition, then its greatest depth."""
     groups = defaultdict(list)
     for feature in depth_layer.getFeatures():
         depth = feature["depth"]
-        if depth != NULL and depth > 0:
-            groups[float(depth)].append(feature.geometry())
+        if depth == NULL or (depth <= 0 and edition_field is None):
+            continue
+        # Existing tsunami GeoPackages can lack edition metadata. Those rows
+        # contribute only where a dated edition does not already cover them.
+        edition = feature[edition_field] if edition_field else NULL
+        groups[(0 if edition == NULL else int(edition), float(depth))].append(feature.geometry())
 
-    output = QgsVectorLayer("Polygon?crs=EPSG:3857&field=depth:double", "flood_depth", "memory")
+    uri = "Polygon?crs=EPSG:3857&field=depth:double"
+    if edition_field is not None:
+        uri += f"&field={edition_field}:integer"
+    output = QgsVectorLayer(uri, "flood_depth", "memory")
     covered = QgsGeometry()
-    for depth, geometries in sorted(groups.items(), reverse=True):
+    for (edition, depth), geometries in sorted(groups.items(), reverse=True):
         union = _checked(QgsGeometry.unaryUnion(geometries))
         exclusive = union if covered.isNull() else _checked(union.difference(covered))
-        features = [_make_feature(output, geom, [depth]) for geom in _polygon_parts(exclusive)]
-        if features and not output.dataProvider().addFeatures(features)[0]:
-            raise ValueError("洪水の最大浸水深レイヤーを作成できませんでした。")
+        if depth > 0:
+            attributes = [depth]
+            if edition_field is not None:
+                attributes.append(edition or NULL)
+            features = [_make_feature(output, geom, attributes) for geom in _polygon_parts(exclusive)]
+            if features and not output.dataProvider().addFeatures(features)[0]:
+                raise ValueError("浸水深レイヤーを作成できませんでした。")
         covered = union if covered.isNull() else _checked(covered.combine(union))
     output.updateExtents()
     return output
