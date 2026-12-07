@@ -1,7 +1,16 @@
+from hashlib import sha256
+from pathlib import Path
+
 import processing
+from qgis.PyQt.QtCore import QMetaType
 from qgis.PyQt.QtWidgets import QProgressBar, QMessageBox
 from qgis.core import (
     NULL,
+    QgsApplication,
+    QgsFeature,
+    QgsField,
+    QgsGeometry,
+    QgsRectangle,
     QgsCoordinateReferenceSystem,
     QgsFeatureRequest,
     QgsProcessingFeatureSourceDefinition,
@@ -15,6 +24,7 @@ from qgis.gui import QgisInterface
 from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
+from converter import flood_area
 from converter.inundation_categories import (
     FLOOD_V1_DEPTHS,
     FLOOD_V1_FIELDS,
@@ -377,7 +387,7 @@ def _adjust_inland_score(layer: QgsVectorLayer, hazard_field: str) -> QgsVectorL
     )["OUTPUT"]
 
 
-def _make_depth_sql(kozui_layer: QgsVectorLayer) -> str:
+def _make_depth_sql(kozui_layer: QgsVectorLayer, source_name=None) -> str:
     fields = {name.lower(): name for name in kozui_layer.fields().names()}
     cases, zero_cases = [], []
     formats = (
@@ -426,8 +436,54 @@ def _make_depth_sql(kozui_layer: QgsVectorLayer) -> str:
     # virtual layer must retain fractional depths regardless of its first row.
     return (
         "SELECT geometry, CASE " + " ".join(cases + zero_cases)
-        + f' ELSE NULL END AS depth /*:real*/ FROM "{kozui_layer.name()}"'
+        + f' ELSE NULL END AS depth /*:real*/ FROM "{source_name or kozui_layer.name()}"'
     )
+
+
+def _projected_flood_depth(history, extent, feedback):
+    crs = QgsCoordinateReferenceSystem("EPSG:3857")
+    frame = QgsVectorLayer("Polygon?crs=EPSG:3857", "flood_extent", "memory")
+    feature = QgsFeature(frame.fields())
+    feature.setGeometry(QgsGeometry.fromRect(extent))
+    frame.dataProvider().addFeatures([feature])
+    frame.updateExtents()
+    source = QgsProcessingFeatureSourceDefinition(
+        history.source(),
+        flags=qpfsd.FlagOverrideDefaultGeometryCheck,
+        geometryCheck=QgsFeatureRequest.GeometrySkipInvalid,
+    )
+    extracted = processing.run(
+        "native:extractbylocation",
+        {"INPUT": source, "PREDICATE": [0], "INTERSECT": frame, "OUTPUT": "TEMPORARY_OUTPUT"},
+        feedback=feedback,
+    )["OUTPUT"]
+    clipped = processing.run(
+        "native:clip", {"INPUT": extracted, "OVERLAY": frame, "OUTPUT": "TEMPORARY_OUTPUT"},
+        feedback=feedback,
+    )["OUTPUT"]
+    if clipped.featureCount() == 0:
+        return QgsVectorLayer("Polygon?crs=EPSG:3857&field=depth:double", "flood_depth", "memory")
+
+    fixed = processing.run(
+        "native:fixgeometries", {"INPUT": clipped, "METHOD": 1, "OUTPUT": "TEMPORARY_OUTPUT"},
+        feedback=feedback,
+    )["OUTPUT"]
+    project = QgsProject.instance()
+    project.addMapLayer(fixed, False)
+    try:
+        standard = processing.run(
+            "qgis:executesql",
+            {"INPUT_DATASOURCES": [fixed], "INPUT_QUERY": _make_depth_sql(fixed, "input1"),
+             "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
+        )["OUTPUT"]
+    finally:
+        project.removeMapLayer(fixed.id())
+    return processing.run(
+        "native:reprojectlayer",
+        {"INPUT": standard, "TARGET_CRS": crs, "OUTPUT": "TEMPORARY_OUTPUT"},
+        feedback=feedback,
+    )["OUTPUT"]
 
 
 def seamless2hmg_kosui(
@@ -436,199 +492,69 @@ def seamless2hmg_kosui(
     mesh_lyr: QgsVectorLayer,
     qgis_iface: QgisInterface,
 ) -> QgsVectorLayer:
-    # Progression bar
-    qgis_iface.messageBar().clearWidgets()
-    progressMessageBar = qgis_iface.messageBar()
-    progressbar = QProgressBar(progressMessageBar)
-    progressMessageBar.pushWidget(progressbar)
-
-    # Processing feedback
-    def progress_changed(progress):
-        progressbar.setValue(int(progress))
-
-    f = QgsProcessingFeedback()
-    f.progressChanged.connect(progress_changed)
-
-    # extract intersected polygons to avoid clip intersect error
-    kozui_extract = processing.run(
-        "native:extractbylocation",
-        {
-            "INPUT": QgsProcessingFeatureSourceDefinition(
-                kozui_lyr.source(),
-                selectedFeaturesOnly=False,
-                featureLimit=-1,
-                flags=qpfsd.FlagOverrideDefaultGeometryCheck,
-                geometryCheck=QgsFeatureRequest.GeometrySkipInvalid,
-            ),
-            "PREDICATE": [0],
-            "INTERSECT": waku_lyr,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    kozui_cliped = processing.run(
-        "native:clip",
-        {
-            "INPUT": kozui_extract,
-            "OVERLAY": waku_lyr,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    # Handle when there is no cliped features
-    if kozui_cliped.featureCount() == 0:
-        kozui_mesh = _handle_zero_polygon_hazard(mesh_lyr, constants.field_kozui)
-        return kozui_mesh
-
-    kozui_cliped_fixed = processing.run(
-        "native:fixgeometries",
-        {
-            "INPUT": kozui_cliped,
-            "METHOD": 1,  # strucutre
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    add_to_map(kozui_cliped_fixed, f"tmp_clipped_{constants.field_kozui}")
-
-    # 標準化
-    kozui_standard = processing.run(
-        "qgis:executesql",
-        {
-            "INPUT_DATASOURCES": [kozui_cliped_fixed],
-            "INPUT_QUERY": _make_depth_sql(kozui_cliped_fixed),
-            "INPUT_UID_FIELD": "",
-            "INPUT_GEOMETRY_FIELD": "",
-            "INPUT_GEOMETRY_TYPE": None,
-            "INPUT_GEOMETRY_CRS": None,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    opt = (
-        "+proj=pipeline +step +proj=unitconvert +xy_in=deg +xy_out=rad +step"
-        " +proj=webmerc +lat_0=0 +lon_0=0 +x_0=0 +y_0=0 +ellps=WGS84"
-    )
-
-    kozui_standard = processing.run(
-        "native:reprojectlayer",
-        {
-            "INPUT": kozui_standard,
-            "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:3857"),
-            "OPERATION": opt,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    add_to_map(kozui_standard, f"seamless_{constants.field_kozui}")
-
-    # 20m間隔ポイントを作成
-    pnt_lyr_raw = processing.run(
-        "native:creategrid",
-        {
-            "TYPE": 0,
-            "EXTENT": waku_lyr.extent(),
-            "HSPACING": 20,
-            "VSPACING": 20,
-            "HOVERLAY": 0,
-            "VOVERLAY": 0,
-            "CRS": waku_lyr.crs(),
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    # 空間Indexを作成
-    print("Creating spatial index...")
-    for lyr in [kozui_standard, pnt_lyr_raw, mesh_lyr]:
-        processing.run("native:createspatialindex", {"INPUT": lyr})
-
-    # Get only points intersects flood polygons to improve speed
+    message_bar = qgis_iface.messageBar()
+    message_bar.clearWidgets()
+    progress_message = message_bar.createMessage("洪水", "履歴から20m処理用データを準備しています")
+    progress_bar = QProgressBar(progress_message)
+    progress_bar.setRange(0, 0)
+    progress_message.layout().addWidget(progress_bar)
+    message_bar.pushWidget(progress_message)
     try:
-        pnt_lyr = processing.run(
-            "native:clip",
-            {
-                "INPUT": pnt_lyr_raw,
-                "OVERLAY": kozui_cliped_fixed,
-                "OUTPUT": "TEMPORARY_OUTPUT",
-            },
+        extent = QgsRectangle(waku_lyr.extent())
+        extent.combineExtentWith(mesh_lyr.extent())
+        extent = flood_area.aligned_extent(extent)
+        revision = flood_area.history_revision(kozui_lyr)
+        cache_file = None
+        cached = None
+        if revision is not None:
+            key = sha256(repr((flood_area.CACHE_VERSION, revision, extent.toString())).encode()).hexdigest()
+            profile = Path(QgsApplication.qgisSettingsDirPath())
+            cache_file = profile / "hmg" / "flood_area" / f"{key}.gpkg"
+            if cache_file.is_file():
+                cached = flood_area.cached_layers(cache_file)
+
+        feedback = QgsProcessingFeedback()
+        if cached is None:
+            standardized = _projected_flood_depth(kozui_lyr, extent, feedback)
+            depths = flood_area.maximum_depth_areas(standardized)
+            cells = flood_area.volume_cells(depths, extent)
+            if cache_file is not None:
+                if flood_area.history_revision(kozui_lyr) != revision:
+                    raise ValueError("洪水の履歴データが計算中に更新されました。リスク値を再計算してください。")
+                flood_area.save_cache(cache_file, cells, depths)
+                cached = flood_area.cached_layers(cache_file)
+                if cached is None:
+                    raise ValueError("保存した洪水の処理用データを読み込めませんでした。")
+        if cached is not None:
+            # Run both the initial calculation and recalculations on the
+            # persisted GeoPackage so their risk values are reproducible.
+            cells, depths = cached
+
+        # Keep the PDF/map flood layer as actual depth polygons within the board.
+        display_name = f"seamless_{constants.field_kozui}"
+        display = processing.run(
+            "native:clip", {"INPUT": depths, "OVERLAY": waku_lyr, "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
         )["OUTPUT"]
-
-        processing.run("native:createspatialindex", {"INPUT": pnt_lyr})
-
-    except Exception as e:
-        # When "Could not create the combined clip geometry" error occurs skip it
-        print(f"pnt clip error: {e}")
-        pnt_lyr = pnt_lyr_raw
-
-    print("ポイントに最大浸水深を結合...")
-    max_dep_pnt = processing.run(
-        "qgis:joinbylocationsummary",
-        {
-            "INPUT": pnt_lyr,
-            "PREDICATE": [0],
-            "JOIN": kozui_standard,
-            "JOIN_FIELDS": ["depth"],
-            "SUMMARIES": [3],  # max
-            "DISCARD_NONMATCHING": False,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-        feedback=f,
-    )["OUTPUT"]
-    qgis_iface.messageBar().clearWidgets()
-    max_dep_pnt.setName("tmp_point_cliped")
-    QgsProject.instance().addMapLayer(max_dep_pnt)
-
-    print("メッシュごとの最大浸水深合計を計算...")
-    kozui_max_sum = processing.run(
-        "qgis:joinbylocationsummary",
-        {
-            "INPUT": mesh_lyr,
-            "PREDICATE": [0],
-            "JOIN": max_dep_pnt,
-            "JOIN_FIELDS": ["depth_max"],
-            "SUMMARIES": [5],  # sum
-            "DISCARD_NONMATCHING": False,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-        feedback=f,
-    )["OUTPUT"]
-    qgis_iface.messageBar().clearWidgets()
-
-    print("属性名を変更...")
-    kozui_renamed = processing.run(
-        "native:renametablefield",
-        {
-            "INPUT": kozui_max_sum,
-            "FIELD": "depth_max_sum",
-            "NEW_NAME": constants.field_kozui,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-        feedback=f,
-    )["OUTPUT"]
-
-    # populate null values with 0
-    seamless_sql = f'CASE WHEN "{constants.field_kozui}" > 0'
-    seamless_sql += f' THEN "{constants.field_kozui}" ELSE 0 END'
-    kozui_mesh = processing.run(
-        "native:fieldcalculator",
-        {
-            "INPUT": kozui_renamed,
-            "FIELD_NAME": constants.field_kozui,
-            "FIELD_TYPE": 0,
-            "FIELD_LENGTH": 0,
-            "FIELD_PRECISION": 0,
-            "FORMULA": seamless_sql,
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
-
-    inland_calculated_mesh = _adjust_inland_score(kozui_mesh, constants.field_kozui)
-
-    # remove temporary layers
-    remove_layer("tmp_point_cliped")
-    remove_layer(f"tmp_clipped_{constants.field_kozui}")
-
-    return inland_calculated_mesh
+        result = mesh_lyr.materialize(QgsFeatureRequest())
+        provider = result.dataProvider()
+        field = constants.field_kozui
+        if result.fields().indexFromName(field) == -1:
+            if not provider.addAttributes([QgsField(field, QMetaType.Type.Double)]):
+                raise ValueError("洪水のリスク値フィールドを作成できませんでした。")
+            result.updateFields()
+        index = result.fields().indexFromName(field)
+        values = flood_area.apportioned_depths(cells, result)
+        if values and not provider.changeAttributeValues({fid: {index: value} for fid, value in values.items()}):
+            raise ValueError("洪水のリスク値を保存できませんでした。")
+        result = _adjust_inland_score(result, field)
+        if revision is not None and flood_area.history_revision(kozui_lyr) != revision:
+            raise ValueError("洪水の履歴データが計算中に更新されました。リスク値を再計算してください。")
+        remove_layer(display_name)
+        add_to_map(display, display_name)
+        return result
+    finally:
+        message_bar.popWidget(progress_message)
 
 
 def seamless2hmg_jisuberi(
