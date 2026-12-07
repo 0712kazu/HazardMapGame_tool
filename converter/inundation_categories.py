@@ -9,24 +9,10 @@ from numbers import Number
 
 
 FLOOD_V1_FIELDS = ("A31_001",)
-FLOOD_V2_FIELDS = (
-    "A31_101",
-    "A31_105",
-    "A31_201",
-    "A31_205",
-    "A31_301",
-    "A31_305",
-    "A31_401",
-    "A31_405",
-    "A31a_101",
-    "A31a_105",
-    "A31a_201",
-    "A31a_205",
-    "A31a_301",
-    "A31a_305",
-    "A31a_401",
-    "A31a_405",
-)
+# A31_101/201 are depth ranks in older and first-mesh schemas. The
+# same positions are river codes when the river schema has A31_105/205.
+FLOOD_V2_LEGACY_FIELDS = ("A31_101", "A31_201")
+FLOOD_V2_FIELDS = ("A31_105", "A31_205", "A31a_105", "A31a_205")
 
 FLOOD_V1_DEPTHS = {
     11: 0.2,

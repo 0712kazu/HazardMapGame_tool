@@ -30,6 +30,7 @@ from constants import (
     SEAMLESS_FILE_LANDUSE,
     OUTPUT_DIR,
 )
+from converter.flood_import import import_flood_files
 from hmg_utils import (
     get_shapefiles_from_dir,
     unpack_zips_from_dir,
@@ -216,37 +217,17 @@ class Preprocessor:
         self.seamless_processed.append(SEAMLESS_FILE_LANDUSE)
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
-        merged_shapefiles = os.path.join(output_directory, SEAMLESS_FILE_FLOOD)
-
-        # check for overwrite data
-        if os.path.exists(merged_shapefiles):
-            if QMessageBox.No == QMessageBox.question(
-                None,
-                "確認",
-                "a31_flood.gpkgが上書きされます。続けてもよろしいですか?",
-                QMessageBox.Yes,
-                QMessageBox.No,
-            ):
-                return
-
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "洪水フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
+        output_path = os.path.join(output_directory, SEAMLESS_FILE_FLOOD)
+        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
+            None,
+            "確認",
+            "既存のa31_flood.gpkgに洪水データを追加します。続けてもよろしいですか?",
+            QMessageBox.Yes,
+            QMessageBox.No,
+        ):
             return
 
-        if os.path.exists(merged_shapefiles):
-            # If confirmed Add to existing seamless data
-            merge_shapefiles(shapefiles, merged_shapefiles, "-addfields", add_data=True)
-
-        else:
-            # merge all shp to gpkg
-            merge_shapefiles(shapefiles, merged_shapefiles, "-addfields")
-        shutil.rmtree(extracted_dir)
+        import_flood_files(root_directory, output_path)
         self.seamless_processed.append(SEAMLESS_FILE_FLOOD)
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
