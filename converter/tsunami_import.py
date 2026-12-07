@@ -55,35 +55,37 @@ def import_tsunami_files(root_directory, output_path):
                 source = gdal.OpenEx(str(path), gdal.OF_VECTOR, open_options=options)
                 if source is None:
                     raise ValueError(f"津波データを開けません: {path.name}")
-                layer = source.GetLayer()
-                fields = {field.GetName().lower(): field.GetName() for field in layer.schema}
-                category = fields.get("a40_003")
-                if category is None or ogr.GT_Flatten(layer.GetGeomType()) not in (
-                    ogr.wkbPolygon, ogr.wkbMultiPolygon, ogr.wkbUnknown
-                ):
-                    continue
-
-                year = tsunami_edition(path.stem) or archive_year
-                year_sql = str(year) if year is not None else "CAST(NULL AS INTEGER)"
-                name = layer.GetName().replace('"', '""')
-                # Keep source attributes, including the original class spelling.
-                columns = []
-                for key, value in fields.items():
-                    if key == TSUNAMI_EDITION_FIELD:
+                # Windows cannot remove the extracted files while GDAL owns them.
+                with source:
+                    layer = source.GetLayer()
+                    fields = {field.GetName().lower(): field.GetName() for field in layer.schema}
+                    category = fields.get("a40_003")
+                    if category is None or ogr.GT_Flatten(layer.GetGeomType()) not in (
+                        ogr.wkbPolygon, ogr.wkbMultiPolygon, ogr.wkbUnknown
+                    ):
                         continue
-                    column = '"' + value.replace('"', '""') + '"'
-                    if key == "fid":
-                        # Public FIDs can repeat in another release. Retain the
-                        # source ID as data and let GeoPackage assign its own.
-                        alias = "source_fid"
-                        while alias in fields:
-                            alias = "_" + alias
-                        column += f' AS "{alias}"'
-                    columns.append(column)
-                columns.append(f"{year_sql} AS {TSUNAMI_EDITION_FIELD}")
-                sql = f'SELECT {", ".join(columns)} FROM "{name}"'
-                layer = None
-                translate_to_gpkg(stage, source, destination.stem, "津波", sql=sql)
+
+                    year = tsunami_edition(path.stem) or archive_year
+                    year_sql = str(year) if year is not None else "CAST(NULL AS INTEGER)"
+                    name = layer.GetName().replace('"', '""')
+                    # Keep source attributes, including the original class spelling.
+                    columns = []
+                    for key, value in fields.items():
+                        if key == TSUNAMI_EDITION_FIELD:
+                            continue
+                        column = '"' + value.replace('"', '""') + '"'
+                        if key == "fid":
+                            # Public FIDs can repeat in another release. Retain the
+                            # source ID as data and let GeoPackage assign its own.
+                            alias = "source_fid"
+                            while alias in fields:
+                                alias = "_" + alias
+                            column += f' AS "{alias}"'
+                        columns.append(column)
+                    columns.append(f"{year_sql} AS {TSUNAMI_EDITION_FIELD}")
+                    sql = f'SELECT {", ".join(columns)} FROM "{name}"'
+                    layer = None
+                    translate_to_gpkg(stage, source, destination.stem, "津波", sql=sql)
 
         if not stage.exists():
             raise ValueError("津波フォルダーに浸水区分を持つGeoJSONまたはシェープファイルがありません。")
