@@ -35,7 +35,6 @@ from converter.inundation_categories import (
     tsunami_category_depths,
     validate_categories,
 )
-from converter.tsunami_import import TSUNAMI_EDITION_FIELD
 from hmg_utils import add_to_map, remove_layer
 
 
@@ -487,11 +486,10 @@ def _standardize_tsunami_depth(layer, feedback):
     field = layer.fields().lookupField("A40_003")
     if field == -1:
         raise ValueError("津波の浸水区分フィールド「A40_003」が見つかりません。")
-    edition = layer.fields().lookupField(TSUNAMI_EDITION_FIELD)
     records = [(feature, feature[field]) for feature in layer.getFeatures()]
     depths = tsunami_category_depths(None if label == NULL else label for _, label in records)
     standard = QgsVectorLayer(
-        f"MultiPolygon?field=depth:double&field={TSUNAMI_EDITION_FIELD}:integer",
+        "MultiPolygon?field=depth:double",
         "tsunami_depth", "memory",
     )
     standard.setCrs(layer.crs())
@@ -503,7 +501,7 @@ def _standardize_tsunami_depth(layer, feedback):
         geometry = record.geometry()
         geometry.convertToMultiType()
         feature.setGeometry(geometry)
-        feature.setAttributes([depths[category], record[edition] if edition >= 0 else NULL])
+        feature.setAttributes([depths[category]])
         features.append(feature)
     if features and not standard.dataProvider().addFeatures(features)[0]:
         raise ValueError("津波の浸水深レイヤーを作成できませんでした。")
@@ -523,13 +521,58 @@ def seamless2hmg_kosui(
     )
 
 
+def _build_area_tile(history, extent, standardize, feedback):
+    clipped = _clip_area_history(history, extent, feedback)
+    if clipped.featureCount():
+        standardized = processing.run(
+            "native:reprojectlayer",
+            {"INPUT": standardize(clipped, feedback),
+             "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:3857"),
+             "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
+        )["OUTPUT"]
+    else:
+        standardized = QgsVectorLayer(
+            "Polygon?crs=EPSG:3857&field=depth:double", "empty_depth", "memory",
+        )
+    depths = flood_area.maximum_depth_areas(standardized, extent)
+    return flood_area.volume_cells(depths, extent), depths
+
+
+def _area_display(tile_depths, waku_lyr, field, feedback):
+    clipped = [
+        processing.run(
+            "native:clip", {"INPUT": depths, "OVERLAY": waku_lyr, "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
+        )["OUTPUT"]
+        for depths in tile_depths if depths.featureCount()
+    ]
+    if not clipped:
+        return QgsVectorLayer(f"Polygon?crs=EPSG:3857&field={field}:double", "empty_depth", "memory")
+    display = clipped[0]
+    if len(clipped) > 1:
+        # Combine features for map display without dissolving any tile geometries.
+        display = processing.run(
+            "native:mergevectorlayers",
+            {"LAYERS": clipped, "ADD_SOURCE_FIELDS": False, "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
+        )["OUTPUT"]
+    if field != "depth":
+        display = processing.run(
+            "native:renametablefield",
+            {"INPUT": display, "FIELD": "depth", "NEW_NAME": field, "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=feedback,
+        )["OUTPUT"]
+    return display
+
+
 def _area_weighted_hazard(
     history, waku_lyr, mesh_lyr, qgis_iface, *, field, hazard, standardize,
-    edition_field=None, scale=1.0, display_depth_field="depth",
+    scale=1.0, display_depth_field="depth",
 ):
     message_bar = qgis_iface.messageBar()
     message_bar.clearWidgets()
-    progress_message = message_bar.createMessage(hazard, "履歴から20m処理用データを準備しています")
+    progress_message = message_bar.createMessage(hazard, "20m区画を準備しています")
     progress_bar = QProgressBar(progress_message)
     progress_bar.setRange(0, 0)
     progress_message.layout().addWidget(progress_bar)
@@ -537,59 +580,30 @@ def _area_weighted_hazard(
     try:
         extent = QgsRectangle(waku_lyr.extent())
         extent.combineExtentWith(mesh_lyr.extent())
-        extent = flood_area.aligned_extent(extent)
         revision = flood_area.history_revision(history)
-        cache_file = None
-        cached = None
-        if revision is not None:
-            key = sha256(repr((flood_area.CACHE_VERSION, revision, extent.toString())).encode()).hexdigest()
-            profile = Path(QgsApplication.qgisSettingsDirPath())
-            cache_file = profile / "hmg" / f"{field}_area" / f"{key}.gpkg"
-            if cache_file.is_file():
-                cached = flood_area.cached_layers(cache_file)
-
         feedback = QgsProcessingFeedback()
-        if cached is None:
-            clipped = _clip_area_history(history, extent, feedback)
-            if clipped.featureCount():
-                standardized = processing.run(
-                    "native:reprojectlayer",
-                    {"INPUT": standardize(clipped, feedback),
-                     "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:3857"),
-                     "OUTPUT": "TEMPORARY_OUTPUT"},
-                    feedback=feedback,
-                )["OUTPUT"]
-            else:
-                standardized = QgsVectorLayer(
-                    "Polygon?crs=EPSG:3857&field=depth:double", "empty_depth", "memory"
-                )
-            depths = flood_area.maximum_depth_areas(standardized, edition_field)
-            cells = flood_area.volume_cells(depths, extent)
-            if cache_file is not None:
-                if flood_area.history_revision(history) != revision:
-                    raise ValueError(f"{hazard}の履歴データが計算中に更新されました。リスク値を再計算してください。")
-                flood_area.save_cache(cache_file, cells, depths)
-                cached = flood_area.cached_layers(cache_file)
-                if cached is None:
-                    raise ValueError(f"保存した{hazard}の処理用データを読み込めませんでした。")
-        if cached is not None:
-            # Run both the initial calculation and recalculations on the
-            # persisted GeoPackage so their risk values are reproducible.
-            cells, depths = cached
+        source_key = sha256(history.source().encode()).hexdigest()
+        profile = Path(QgsApplication.qgisSettingsDirPath())
+        cache_dir = profile / "hmg" / f"{field}_area" / source_key
+        tiles = list(flood_area.tiles_for_extent(extent))
+        progress_bar.setRange(0, len(tiles))
+        tile_cells, tile_depths = [], []
 
-        # Keep the PDF/map layer as actual depth polygons within the board.
-        display_name = f"seamless_{field}"
-        display = processing.run(
-            "native:clip", {"INPUT": depths, "OVERLAY": waku_lyr, "OUTPUT": "TEMPORARY_OUTPUT"},
-            feedback=feedback,
-        )["OUTPUT"]
-        if display_depth_field != "depth":
-            display = processing.run(
-                "native:renametablefield",
-                {"INPUT": display, "FIELD": "depth", "NEW_NAME": display_depth_field,
-                 "OUTPUT": "TEMPORARY_OUTPUT"},
-                feedback=feedback,
-            )["OUTPUT"]
+        def build(tile_extent):
+            return _build_area_tile(history, tile_extent, standardize, feedback)
+
+        for completed, ((col, row), tile_extent) in enumerate(tiles, start=1):
+            if revision is None:
+                cells, depths = build(tile_extent)
+            else:
+                cells, depths = flood_area.load_or_build_tile(
+                    cache_dir / f"{col}_{row}", history, tile_extent, revision, build,
+                )
+            tile_cells.append((tile_extent, cells))
+            tile_depths.append(depths)
+            progress_bar.setValue(completed)
+
+        display = _area_display(tile_depths, waku_lyr, display_depth_field, feedback)
         result = mesh_lyr.materialize(QgsFeatureRequest())
         provider = result.dataProvider()
         if result.fields().indexFromName(field) == -1:
@@ -597,14 +611,14 @@ def _area_weighted_hazard(
                 raise ValueError(f"{hazard}のリスク値フィールドを作成できませんでした。")
             result.updateFields()
         index = result.fields().indexFromName(field)
-        values = flood_area.apportioned_depths(cells, result)
+        values = flood_area.apportioned_tile_depths(tile_cells, result)
         if values and not provider.changeAttributeValues({fid: {index: value * scale} for fid, value in values.items()}):
             raise ValueError(f"{hazard}のリスク値を保存できませんでした。")
         result = _adjust_inland_score(result, field)
         if revision is not None and flood_area.history_revision(history) != revision:
             raise ValueError(f"{hazard}の履歴データが計算中に更新されました。リスク値を再計算してください。")
-        remove_layer(display_name)
-        add_to_map(display, display_name)
+        remove_layer(f"seamless_{field}")
+        add_to_map(display, f"seamless_{field}")
         return result
     finally:
         message_bar.popWidget(progress_message)
@@ -707,7 +721,7 @@ def seamless2hmg_tsunami(
     return _area_weighted_hazard(
         tsunami_lyr, waku_lyr, mesh_lyr, qgis_iface,
         field=constants.field_tsunami, hazard="津波", standardize=_standardize_tsunami_depth,
-        edition_field=TSUNAMI_EDITION_FIELD, scale=flood_area.CELL_AREA,
+        scale=flood_area.CELL_AREA,
         display_depth_field="h_tsunami",
     )
 

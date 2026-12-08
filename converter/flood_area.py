@@ -1,12 +1,17 @@
 """Build and distribute cached 20 m flood volumes over actual flooded footprints."""
 
 from collections import defaultdict
+from hashlib import sha256
+import json
 from math import ceil, floor, fsum
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from qgis.core import (
     NULL,
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsFeature,
     QgsFeatureRequest,
     QgsGeometry,
@@ -22,7 +27,8 @@ from qgis.core import (
 CELL_SIZE = 20
 CELL_AREA = CELL_SIZE**2
 CACHE_REGION_STEP = 2000
-CACHE_VERSION = "1"
+CACHE_TILE_SIZE = 20_000
+CACHE_VERSION = "3"
 # Ignore numerical slivers at shared boundaries. Units are projected square metres.
 AREA_TOLERANCE = 1e-8
 
@@ -35,6 +41,14 @@ def aligned_extent(rect):
         ceil(rect.xMaximum() / step) * step,
         ceil(rect.yMaximum() / step) * step,
     )
+
+
+def tiles_for_extent(rect):
+    """Yield the fixed EPSG:3857 tiles that intersect the requested area."""
+    step = CACHE_TILE_SIZE
+    for col in range(floor(rect.xMinimum() / step), ceil(rect.xMaximum() / step)):
+        for row in range(floor(rect.yMinimum() / step), ceil(rect.yMaximum() / step)):
+            yield (col, row), QgsRectangle(col * step, row * step, (col + 1) * step, (row + 1) * step)
 
 
 def history_revision(layer):
@@ -52,6 +66,78 @@ def history_revision(layer):
         except FileNotFoundError:
             revisions.append(None)
     return layer.source(), str(path), tuple(revisions)
+
+
+def _tile_signature(history, extent):
+    """Detect changes to the source features that can contribute to this tile."""
+    project = QgsProject.instance()
+    tile_crs = QgsCoordinateReferenceSystem("EPSG:3857")
+    source_extent = QgsCoordinateTransform(tile_crs, history.crs(), project).transformBoundingBox(extent)
+    to_tile = QgsCoordinateTransform(history.crs(), tile_crs, project)
+    frame = QgsGeometry.fromRect(extent)
+    request = QgsFeatureRequest().setFilterRect(source_extent)
+    request.setFlags(QgsFeatureRequest.ExactIntersect)
+    signatures = []
+    for feature in history.getFeatures(request):
+        geometry = feature.geometry()
+        if not source_extent.contains(geometry.boundingBox()):
+            projected = QgsGeometry(geometry)
+            projected.transform(to_tile)
+            clipped = projected.intersection(frame)
+            if not clipped.lastError():
+                if clipped.area() <= AREA_TOLERANCE:
+                    continue
+                geometry = clipped
+        attributes = tuple(None if value == NULL else str(value) for value in feature.attributes())
+        digest = sha256(repr(attributes).encode())
+        digest.update(bytes(geometry.asWkb()))
+        signatures.append(digest.digest())
+    fields = tuple((field.name(), field.typeName()) for field in history.fields())
+    digest = sha256(repr((CACHE_VERSION, history.crs().toWkt(), fields)).encode())
+    for signature in sorted(signatures):
+        digest.update(signature)
+    return digest.hexdigest()
+
+
+def load_or_build_tile(directory, history, extent, revision, build):
+    """Reuse the tile after unrelated source edits, or build it from its full history."""
+    revision_key = sha256(repr((CACHE_VERSION, extent.toString(), revision)).encode()).hexdigest()
+    state_path = directory / "current.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if isinstance(state, dict) and state.get("revision") == revision_key:
+        signature = state.get("signature")
+        if isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature):
+            path = directory / f"{signature}.gpkg"
+            if path.is_file() and (cached := cached_layers(path)) is not None:
+                return cached
+
+    signature = _tile_signature(history, extent)
+    path = directory / f"{signature}.gpkg"
+    cached = cached_layers(path) if path.is_file() else None
+    if cached is None:
+        cells, depths = build(extent)
+        if history_revision(history) != revision:
+            raise ValueError("浸水履歴データが区画の作成中に更新されました。再計算してください。")
+        try:
+            save_cache(path, cells, depths)
+        except PermissionError:
+            # Another reader on Windows can already have this identical tile open.
+            if cached_layers(path) is None:
+                raise
+        cached = cached_layers(path)
+        if cached is None:
+            raise ValueError("保存した浸水処理用の区画を読み込めませんでした。")
+
+    if history_revision(history) != revision:
+        raise ValueError("浸水履歴データが区画の作成中に更新されました。再計算してください。")
+    with TemporaryDirectory(dir=directory) as temporary:
+        staged = Path(temporary) / state_path.name
+        staged.write_text(json.dumps({"revision": revision_key, "signature": signature}), encoding="utf-8")
+        staged.replace(state_path)
+    return cached
 
 
 def _polygon_parts(geometry):
@@ -79,33 +165,28 @@ def _make_feature(layer, geometry, attributes):
     return feature
 
 
-def maximum_depth_areas(depth_layer, edition_field=None):
-    """Assign each location to the newest edition, then its greatest depth."""
+def maximum_depth_areas(depth_layer, extent=None):
+    """Assign each location the greatest positive depth across all records."""
     groups = defaultdict(list)
+    frame = QgsGeometry.fromRect(extent) if extent is not None else None
     for feature in depth_layer.getFeatures():
         depth = feature["depth"]
-        if depth == NULL or (depth <= 0 and edition_field is None):
+        if depth == NULL or depth <= 0:
             continue
-        # Existing tsunami GeoPackages can lack edition metadata. Those rows
-        # contribute only where a dated edition does not already cover them.
-        edition = feature[edition_field] if edition_field else NULL
-        groups[(0 if edition == NULL else int(edition), float(depth))].append(feature.geometry())
+        geometry = feature.geometry()
+        if frame is not None and not extent.contains(geometry.boundingBox()):
+            geometry = _checked(geometry.intersection(frame))
+        if not geometry.isEmpty():
+            groups[float(depth)].append(geometry)
 
-    uri = "Polygon?crs=EPSG:3857&field=depth:double"
-    if edition_field is not None:
-        uri += f"&field={edition_field}:integer"
-    output = QgsVectorLayer(uri, "flood_depth", "memory")
+    output = QgsVectorLayer("Polygon?crs=EPSG:3857&field=depth:double", "flood_depth", "memory")
     covered = QgsGeometry()
-    for (edition, depth), geometries in sorted(groups.items(), reverse=True):
+    for depth, geometries in sorted(groups.items(), reverse=True):
         union = _checked(QgsGeometry.unaryUnion(geometries))
         exclusive = union if covered.isNull() else _checked(union.difference(covered))
-        if depth > 0:
-            attributes = [depth]
-            if edition_field is not None:
-                attributes.append(edition or NULL)
-            features = [_make_feature(output, geom, attributes) for geom in _polygon_parts(exclusive)]
-            if features and not output.dataProvider().addFeatures(features)[0]:
-                raise ValueError("浸水深レイヤーを作成できませんでした。")
+        features = [_make_feature(output, geom, [depth]) for geom in _polygon_parts(exclusive)]
+        if features and not output.dataProvider().addFeatures(features)[0]:
+            raise ValueError("浸水深レイヤーを作成できませんでした。")
         covered = union if covered.isNull() else _checked(covered.combine(union))
     output.updateExtents()
     return output
@@ -167,7 +248,12 @@ def volume_cells(depth_areas, extent):
 
 
 def apportioned_depths(cells, mesh):
+    return apportioned_tile_depths(((cells.extent(), cells),), mesh)
+
+
+def apportioned_tile_depths(tiles, mesh):
     """Divide the volume by a 20 m cell area after allocating its wet fraction."""
+    tiles = tuple(tiles)
     depths = {}
     for feature in mesh.getFeatures():
         geometry = feature.geometry()
@@ -175,14 +261,17 @@ def apportioned_depths(cells, mesh):
         engine = QgsGeometry.createGeometryEngine(geometry.constGet())
         engine.prepareGeometry()
         contributions = []
-        for cell in cells.getFeatures(QgsFeatureRequest().setFilterRect(bounds)):
-            wet = cell.geometry()
-            if engine.contains(wet.constGet()):
-                contributions.append(cell["volume"])
-            elif engine.intersects(wet.constGet()):
-                area = _checked(geometry.intersection(wet)).area()
-                if area > AREA_TOLERANCE:
-                    contributions.append(cell["volume"] * min(1.0, area / cell["wet_area"]))
+        for extent, cells in tiles:
+            if not extent.intersects(bounds):
+                continue
+            for cell in cells.getFeatures(QgsFeatureRequest().setFilterRect(bounds)):
+                wet = cell.geometry()
+                if engine.contains(wet.constGet()):
+                    contributions.append(cell["volume"])
+                elif engine.intersects(wet.constGet()):
+                    area = _checked(geometry.intersection(wet)).area()
+                    if area > AREA_TOLERANCE:
+                        contributions.append(cell["volume"] * min(1.0, area / cell["wet_area"]))
         depths[feature.id()] = fsum(contributions) / CELL_AREA
     return depths
 
