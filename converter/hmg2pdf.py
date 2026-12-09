@@ -22,6 +22,7 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QFont, QColor, QPainter
 
 import constants
+from converter.landuse import landuse_category_field
 
 
 def label_pt_mesh(layer: QgsVectorLayer, expression: str, color: str) -> None:
@@ -316,7 +317,9 @@ def set_hmg04_landuse(gsi_std_lyr: QgsRasterLayer) -> list:
             {"value": "0000", "fill_color": "#e8e8e8", "stroke_color": "#000000"},
         ]
 
-        _symbolize_fill_layer_categorized(seamless_lyr, "土地利用種", category_mapping)
+        _symbolize_fill_layer_categorized(
+            seamless_lyr, landuse_category_field(seamless_lyr), category_mapping
+        )
         seamless_lyr.setOpacity(0.3)
         seamless_lyr.setBlendMode(QPainter.CompositionMode_Multiply)
     else:

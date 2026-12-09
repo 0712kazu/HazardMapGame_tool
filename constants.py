@@ -25,6 +25,7 @@ SEAMLESS_FILE_EARTHQUAKE = "b01_earthquake.gpkg"
 SEAMLESS_FILE_SLOPE = "g04_slope.gpkg"
 SEAMLESS_FILE_REFUGE = "p20_refuge.gpkg"
 SEAMLESS_FILE_LANDUSE = "l03_landuse.gpkg"
+SEAMLESS_FILE_LANDUSE_2021 = "l03_landuse_2021.gpkg"
 SEAMLESS_FILE_CITIES = "japan_cities.csv"
 
 # risk score field names

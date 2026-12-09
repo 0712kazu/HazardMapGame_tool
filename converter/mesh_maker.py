@@ -13,6 +13,7 @@ from qgis.core import (
     QgsProcessingFeatureSourceDefinition,
 )
 
+from converter.landuse import land_expression, landuse_category_field
 from qgis.utils import iface
 from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
@@ -224,9 +225,23 @@ def generate_mesh_city(pref: str, city: str, pref_city_csv: str) -> QgsVectorLay
     return mesh_lyr
 
 
-def exclude_offshore_mesh(
-    mesh_lyr: QgsVectorLayer, landuse_lyr: QgsVectorLayer, inland_percentage: float
-) -> QgsVectorLayer:
+def _intersect_landuse(mesh_lyr, overlay, fields):
+    return processing.run(
+        "native:intersection",
+        {
+            "INPUT": mesh_lyr,
+            "OVERLAY": overlay,
+            "INPUT_FIELDS": [],
+            "OVERLAY_FIELDS": fields,
+            "OVERLAY_FIELDS_PREFIX": "",
+            "OUTPUT": "TEMPORARY_OUTPUT",
+            "GRID_SIZE": None,
+        },
+    )["OUTPUT"]
+
+
+def _legacy_inland_intersections(mesh_lyr, landuse_lyr):
+    field = landuse_category_field(landuse_lyr)
     # clip landuse to only mesh area
     landuse_clipped = processing.run(
         "native:clip",
@@ -267,29 +282,28 @@ def exclude_offshore_mesh(
         },
     )["OUTPUT"]
 
-    # intersect with mesh CRS
-    landuse_intersected = processing.run(
-        "native:intersection",
+    intersections = _intersect_landuse(mesh_lyr, landuse_fixed, [field])
+    return processing.run(
+        "native:extractbyexpression",
         {
-            "INPUT": mesh_lyr,
-            "OVERLAY": landuse_fixed,
-            "INPUT_FIELDS": [],
-            "OVERLAY_FIELDS": ["土地利用種"],
-            "OVERLAY_FIELDS_PREFIX": "",
+            "INPUT": intersections,
+            "EXPRESSION": land_expression(field),
             "OUTPUT": "TEMPORARY_OUTPUT",
-            "GRID_SIZE": None,
         },
     )["OUTPUT"]
 
-    # remove water landuse (1100 and 1500 values of 土地利用種)
-    inland_meshes = processing.run(
-        "native:extractbyexpression",
-        {
-            "INPUT": landuse_intersected,
-            "EXPRESSION": " \"土地利用種\" NOT IN ( '1100' , '1500' )",
-            "OUTPUT": "TEMPORARY_OUTPUT",
-        },
-    )["OUTPUT"]
+
+def exclude_offshore_mesh(
+    mesh_lyr: QgsVectorLayer,
+    landuse_lyr: QgsVectorLayer,
+    inland_percentage: float,
+    *,
+    land_mask=None,
+) -> QgsVectorLayer:
+    if land_mask is None:
+        inland_meshes = _legacy_inland_intersections(mesh_lyr, landuse_lyr)
+    else:
+        inland_meshes = _intersect_landuse(mesh_lyr, land_mask, [])
 
     # dissolve by hmg mesh
     inland_meshes_dissolved = processing.run(

@@ -28,10 +28,11 @@ from constants import (
     SEAMLESS_FILE_EARTHQUAKE,
     SEAMLESS_FILE_SLOPE,
     SEAMLESS_FILE_CITIES,
-    SEAMLESS_FILE_LANDUSE,
+    SEAMLESS_FILE_LANDUSE_2021,
     OUTPUT_DIR,
 )
 from converter.flood_import import import_flood_files
+from converter.landuse import LanduseTiles, import_landuse_2021
 from converter.sediment_tiles import SedimentTiles, import_sediment_files
 from converter.tsunami_import import import_tsunami_files
 from hmg_utils import (
@@ -202,22 +203,34 @@ class Preprocessor:
             return
 
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "土地利用フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
+        output_path = os.path.join(output_directory, SEAMLESS_FILE_LANDUSE_2021)
+        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
+            self.main, "確認",
+            "選択した2021年度版のデータ一式で、作成済みの2021年度版マスターを置き換えますか？",
+            QMessageBox.Yes, QMessageBox.No,
+        ):
             return
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_LANDUSE)
-        )
 
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_LANDUSE)
+        progress = QProgressDialog("2021年度版の土地利用データを取り込んでいます", "", 0, 0, self.main)
+        progress.setCancelButton(None)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        progress.setValue(0)
+
+        def report(completed, total):
+            progress.setLabelText(f"陸域ポリゴンの区画を準備しています（{completed} / {total}）")
+            progress.setMaximum(total)
+            progress.setValue(completed)
+
+        try:
+            master_path = import_landuse_2021(root_directory, output_directory)
+            master = QgsVectorLayer(str(master_path), "landuse_master", "ogr")
+            LanduseTiles(master).prepare(report)
+        finally:
+            progress.close()
+        self.seamless_processed.append(SEAMLESS_FILE_LANDUSE_2021)
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
         output_path = os.path.join(output_directory, SEAMLESS_FILE_FLOOD)

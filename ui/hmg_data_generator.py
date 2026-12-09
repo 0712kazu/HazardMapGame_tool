@@ -9,7 +9,8 @@ from qgis.utils import iface
 
 import constants
 
-from hmg_utils import add_to_map
+from hmg_utils import add_to_map, remove_layer
+from converter.landuse import LanduseTiles, landuse_master_path
 from converter.seamless2hmg import (
     seamless2hmg_kosui,
     seamless2hmg_jisuberi,
@@ -421,18 +422,19 @@ class HMGDataGenerator:
                 )
 
             # exclude offshore mesh (more than 90% of water)
-            landuse_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_LANDUSE,
-            )
-            if os.path.exists(landuse_path):
+            landuse_path = landuse_master_path(self.main.FileWidgetSeamlessDir.filePath())
+            if landuse_path.is_file():
                 landuse_lyr = QgsVectorLayer(
-                    landuse_path,
+                    str(landuse_path),
                     "landuse_merged",
                     "ogr",
                 )
+                land_mask = None
+                if landuse_path.name == constants.SEAMLESS_FILE_LANDUSE_2021:
+                    land_mask = LanduseTiles(landuse_lyr).mask_for_frame(mesh_lyr)
                 mesh_lyr = exclude_offshore_mesh(
-                    mesh_lyr, landuse_lyr, self.main.spin_inland_percentage.value()
+                    mesh_lyr, landuse_lyr, self.main.spin_inland_percentage.value(),
+                    land_mask=land_mask,
                 )
             else:
                 message = f"対象シームレスフォルダーに{constants.SEAMLESS_FILE_LANDUSE}がありません。\n"
@@ -495,18 +497,17 @@ class HMGDataGenerator:
 
             # 土地利用
             # clip data seamless data only
-            landuse_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_LANDUSE,
-            )
-            if os.path.exists(landuse_path):
+            landuse_path = landuse_master_path(self.main.FileWidgetSeamlessDir.filePath())
+            remove_layer(f"seamless_{constants.field_landuse}")
+            if landuse_path.is_file():
                 landuse_lyr = QgsVectorLayer(
-                    landuse_path,
+                    str(landuse_path),
                     "landuse_merged",
                     "ogr",
                 )
-                if landuse_lyr:
-                    seamless2hmg_landuse(landuse_lyr, waku_lyr)
+                if not landuse_lyr.isValid():
+                    raise ValueError(f"土地利用データを開けません: {landuse_path.name}")
+                seamless2hmg_landuse(landuse_lyr, waku_lyr)
 
             # 洪水
             kouzui_path = os.path.join(
