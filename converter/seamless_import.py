@@ -1,0 +1,218 @@
+"""Discover vector deliveries, skip matching payloads, and import independently."""
+
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+from typing import Optional
+
+from osgeo import gdal, ogr
+from qgis.PyQt.QtCore import QLockFile
+
+from converter.import_history import already_imported, record_import
+from converter.vector_import import append_in_transaction, translate_to_gpkg
+from hmg_utils import extract_sjis_zip
+
+
+@dataclass
+class ImportSource:
+    path: Path
+    filename: str
+    digest: str
+    provider: str = ""
+    region: str = ""
+    year: Optional[int] = None
+    source_crs: Optional[str] = None
+
+
+@dataclass
+class ImportResult:
+    imported: int = 0
+    skipped: int = 0
+    errors: list = field(default_factory=list)
+    cancelled: bool = False
+
+
+def _metadata(path, archive):
+    for name in (path.name, archive):
+        match = re.match(
+            r"^(A(?:31[a-z]?|33|40|46|48|49)|L03-b|G04-d)[-_](\d{4}|\d{2})(?=[_.-]|$)"
+            r"(?:[_-](\d{2,4})(?!\d))?",
+            name, re.IGNORECASE,
+        )
+        if match:
+            product, year, region = match.groups()
+            region = region or ""
+            if len(year) == 2:
+                year = int(year) + (1900 if int(year) >= 70 else 2000)
+            if len(region) == 2 and 1 <= int(region) <= 47:
+                scope = f"都道府県コード {region}"
+            elif len(region) == 4 and product.upper() in ("L03-B", "G04-D"):
+                scope = f"1次メッシュ {region}"
+            else:
+                scope = ""
+            return "国土数値情報", scope, int(year)
+    return "", "", None
+
+
+def _payload_digest(path):
+    files = [path]
+    if path.suffix.lower() == ".shp":
+        sidecars = {".shx", ".dbf", ".prj", ".cpg", ".qpj"}
+        files.extend(sorted((
+            candidate for candidate in path.parent.iterdir()
+            if candidate.is_file() and candidate.stem.casefold() == path.stem.casefold()
+            and candidate.suffix.lower() in sidecars
+        ), key=lambda candidate: candidate.suffix.lower()))
+    digest = sha256()
+    for component in files:
+        digest.update(component.suffix.lower().encode("ascii"))
+        payload = sha256()
+        with component.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                payload.update(chunk)
+        digest.update(payload.digest())
+    return digest.hexdigest()
+
+
+def _discover(folder, formats, exclude=None):
+    preferred = {}
+    for path in sorted(folder.rglob("*")):
+        if exclude is not None and exclude in path.parents:
+            continue
+        suffix = path.suffix.lower()
+        if suffix not in formats or not path.is_file():
+            continue
+        key = (path.parent, path.stem.casefold())
+        if key not in preferred or suffix == ".geojson":
+            preferred[key] = path
+    return preferred.values()
+
+
+def _open_vector(path):
+    options = ["ENCODING=CP932"] if path.suffix.lower() == ".shp" else []
+    source = gdal.OpenEx(str(path), gdal.OF_VECTOR, open_options=options)
+    if source is None:
+        raise ValueError("ベクターデータを開けません。")
+    return source
+
+
+def is_polygon(layer):
+    return ogr.GT_Flatten(layer.GetGeomType()) in (
+        ogr.wkbPolygon, ogr.wkbMultiPolygon, ogr.wkbUnknown,
+    )
+
+
+def _update_dataset(path):
+    dataset = gdal.OpenEx(str(path), gdal.OF_VECTOR | gdal.OF_UPDATE)
+    if dataset is None:
+        raise ValueError(f"マスターを更新できません: {path.name}")
+    return dataset
+
+
+def _commit(destination, source, item, hazard, temporary, sql, before_append):
+    lock = QLockFile(str(destination) + ".import.lock")
+    lock.setStaleLockTime(0)
+    if not lock.tryLock():
+        raise ValueError("このマスターは別の取り込み処理で使用されています。")
+    try:
+        if already_imported(destination, item.digest):
+            return False
+        if not destination.exists():
+            # Build both data and history off to the side before publishing a new master.
+            with TemporaryDirectory(dir=temporary) as directory:
+                stage = Path(directory) / destination.name
+                translate_to_gpkg(stage, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
+                with _update_dataset(stage) as target:
+                    record_import(target, hazard, item)
+                stage.replace(destination)
+            return True
+
+        with _update_dataset(destination) as target:
+            if target.StartTransaction() != ogr.OGRERR_NONE:
+                raise ValueError("マスターの保存処理を開始できません。")
+            try:
+                if before_append:
+                    before_append(target, item)
+                append_in_transaction(target, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
+                record_import(target, hazard, item)
+                if target.CommitTransaction() != ogr.OGRERR_NONE:
+                    raise ValueError("マスターと取り込み記録を保存できません。")
+            except Exception:
+                target.RollbackTransaction()
+                raise
+        return True
+    finally:
+        lock.unlock()
+
+
+def import_vectors(root_directory, destination, hazard, *, accepts=None, source_sql=None,
+                   before_append=None, formats=(".shp", ".geojson"), review=None):
+    root = Path(root_directory).resolve()
+    destination = Path(destination).resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    result = ImportResult()
+    with TemporaryDirectory(dir=destination.parent) as directory:
+        temporary = Path(directory)
+        candidates = []
+        pending_digests = set()
+        folders = []
+        for index, archive in enumerate(sorted(
+            path for path in root.iterdir() if path.is_file() and path.suffix.lower() == ".zip"
+        )):
+            extracted = temporary / str(index)
+            extracted.mkdir()
+            try:
+                extract_sjis_zip(str(archive), str(extracted))
+            except Exception as error:
+                result.errors.append(f"{archive.name}: {error}")
+                continue
+            folders.append((extracted, archive.name))
+        for folder, archive in [*folders, (root, "")]:
+            for path in _discover(folder, formats, temporary if folder == root else None):
+                filename = f"{archive} / {path.name}" if archive else path.name
+                try:
+                    digest = _payload_digest(path)
+                    if digest in pending_digests or already_imported(destination, digest):
+                        result.skipped += 1
+                        continue
+                    with _open_vector(path) as source:
+                        layer = source.GetLayer()
+                        valid = layer is not None and (
+                            accepts(layer, path) if accepts else is_polygon(layer)
+                        )
+                        crs = None
+                        if valid and layer.GetFeatureCount() == 0:
+                            raise ValueError("取り込める地物がありません。")
+                        if (valid and layer.GetSpatialRef() is None and re.match(
+                            r"^G04-d-11_\d{4}-jgd(?:_|$)", path.stem, re.IGNORECASE
+                        )):
+                            crs = "EPSG:4612"
+                        layer = None
+                    if valid:
+                        provider, region, year = _metadata(path, archive)
+                        candidates.append(ImportSource(path, filename, digest, provider, region, year, crs))
+                        pending_digests.add(digest)
+                except Exception as error:
+                    result.errors.append(f"{filename}: {error}")
+        if not candidates and not (result.skipped or result.errors):
+            result.errors.append(f"{hazard}の対象データが見つかりません。")
+        if candidates and review is not None and not review(hazard, candidates):
+            result.cancelled = True
+            return result
+
+        for item in candidates:
+            try:
+                if _payload_digest(item.path) != item.digest:
+                    raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
+                with _open_vector(item.path) as source:
+                    sql = source_sql(source, item) if source_sql else None
+                    imported = _commit(destination, source, item, hazard, temporary, sql, before_append)
+                if imported:
+                    result.imported += 1
+                else:
+                    result.skipped += 1
+            except Exception as error:
+                result.errors.append(f"{item.filename}: {error}")
+    return result

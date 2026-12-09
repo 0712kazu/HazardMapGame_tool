@@ -1,11 +1,12 @@
 import glob
 import os
+import sqlite3
 import shutil
 import subprocess
 import csv
 
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog
+from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog, QPushButton
 from qgis.core import QgsVectorLayer
 
 from constants import (
@@ -33,8 +34,10 @@ from constants import (
 )
 from converter.flood_import import import_flood_files
 from converter.landuse import LanduseTiles, import_landuse_2021
+from converter.seamless_import import import_vectors
 from converter.sediment_tiles import SedimentTiles, import_sediment_files
 from converter.tsunami_import import import_tsunami_files
+from ui.import_history import review_import_sources, show_import_history
 from hmg_utils import (
     get_shapefiles_from_dir,
     unpack_zips_from_dir,
@@ -53,6 +56,10 @@ class Preprocessor:
         )
 
         self.main.pushButton_run_2.clicked.connect(self.run)
+        history_button = QPushButton("取り込み履歴", self.main)
+        history_button.setObjectName("pushButton_import_history")
+        history_button.clicked.connect(self._show_import_history)
+        self.main.horizontalLayout_2.insertWidget(1, history_button)
         self.main.pushButton_cancel.clicked.connect(self.main.close)
 
         self.main.pushButton_select_dir.clicked.connect(
@@ -117,287 +124,120 @@ class Preprocessor:
         # when Polygon, force file format to be Shape
         self.main.radioButton_custom_type_shp.setChecked(True)
 
-    def run(self):
-        if not self.main.FileWidgetSeamlessDir.filePath():
-            error_message = "エラーが発生しました。\n\n"
-            error_message += "シームレスフォルダーが設定していません。"
-            QMessageBox.information(None, "エラー", error_message)
+    def _show_import_history(self):
+        directory = self.main.FileWidgetSeamlessDir.filePath()
+        if not directory:
+            QMessageBox.information(self.main, "取り込み履歴", "シームレスフォルダーを指定してください。")
             return
-
-        # process list
-        self.seamless_processed = []
         try:
-            if self.main.QgsFileWidget_kozui.filePath():
-                self.preprocess_kozui(
-                    self.main.QgsFileWidget_kozui.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
+            show_import_history(self.main, directory)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self.main, "取り込み履歴", str(error))
 
-            if self.main.QgsFileWidget_sediments.filePath():
-                self.preprocess_sediments(
-                    self.main.QgsFileWidget_sediments.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
+    def _review(self, hazard, sources):
+        return review_import_sources(self.main, hazard, sources)
 
-            if self.main.QgsFileWidget_tsunami.filePath():
-                self.preprocess_tsunami(
-                    self.main.QgsFileWidget_tsunami.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_jisuberi.filePath():
-                self.preprocess_jisuberi(
-                    self.main.QgsFileWidget_jisuberi.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_saigai.filePath():
-                self.preprocess_saigai(
-                    self.main.QgsFileWidget_saigai.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_surge.filePath():
-                self.preprocess_surge(
-                    self.main.QgsFileWidget_surge.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_earthquake.filePath():
-                self.preprocess_earthquake(
-                    self.main.QgsFileWidget_earthquake.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_slope.filePath():
-                self.preprocess_slope(
-                    self.main.QgsFileWidget_slope.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_tochiriyou.filePath():
-                self.preprocess_tochiriyou(
-                    self.main.QgsFileWidget_tochiriyou.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            if self.main.QgsFileWidget_shikuchoson.filePath():
-                self.preprocess_shikuchoson(
-                    self.main.QgsFileWidget_shikuchoson.filePath(),
-                    self.main.FileWidgetSeamlessDir.filePath(),
-                )
-
-            message = "シムレスデータの作成が完了しました。\n"
-            for seamless_data in self.seamless_processed:
-                message += f"{seamless_data}\n"
-            if len(self.seamless_processed) == 0:
-                message = "データがありませんでした。"
-            QMessageBox.information(None, "完了", message)
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
+    def run(self):
+        directory = self.main.FileWidgetSeamlessDir.filePath()
+        if not directory:
+            QMessageBox.information(self.main, "エラー", "シームレスフォルダーを指定してください。")
             return
+
+        self.seamless_processed = []
+        self.import_errors = []
+        imports = (
+            ("洪水", self.main.QgsFileWidget_kozui, self.preprocess_kozui),
+            ("土砂災害警戒区域", self.main.QgsFileWidget_sediments, self.preprocess_sediments),
+            ("津波", self.main.QgsFileWidget_tsunami, self.preprocess_tsunami),
+            ("地すべり", self.main.QgsFileWidget_jisuberi, self.preprocess_jisuberi),
+            ("災害危険区域", self.main.QgsFileWidget_saigai, self.preprocess_saigai),
+            ("高潮", self.main.QgsFileWidget_surge, self.preprocess_surge),
+            ("地震", self.main.QgsFileWidget_earthquake, self.preprocess_earthquake),
+            ("傾斜度", self.main.QgsFileWidget_slope, self.preprocess_slope),
+            ("土地利用", self.main.QgsFileWidget_tochiriyou, self.preprocess_tochiriyou),
+            ("市区町村", self.main.QgsFileWidget_shikuchoson, self.preprocess_shikuchoson),
+        )
+        for hazard, widget, preprocess in imports:
+            if widget.filePath():
+                try:
+                    preprocess(widget.filePath(), directory)
+                except Exception as error:
+                    self.import_errors.append(f"{hazard} · {error}")
+
+        message = "\n".join(self.seamless_processed)
+        if self.import_errors:
+            message += "\n\n取り込み・処理できなかったデータ\n" + "\n".join(self.import_errors)
+        QMessageBox.information(self.main, "処理結果", message.strip() or "データがありませんでした。")
+
+    def _report_result(self, filename, result):
+        message = f"{filename}　取り込み {result.imported}件、スキップ {result.skipped}件"
+        if result.cancelled:
+            message += "（取り込み中止）"
+        self.seamless_processed.append(message)
+        self.import_errors.extend(f"{filename} · {error}" for error in result.errors)
+        return result.imported
+
+    def _prepare_tiles(self, path, tile_class, label):
+        progress = QProgressDialog(f"{label}を準備しています", "", 0, 0, self.main)
+        progress.setCancelButton(None)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        progress.setValue(0)
+
+        def report(completed, total):
+            progress.setLabelText(f"{label}を準備しています（{completed} / {total}）")
+            progress.setMaximum(total)
+            progress.setValue(completed)
+
+        try:
+            master = QgsVectorLayer(path, "seamless_master", "ogr")
+            tile_class(master).prepare(report)
+        finally:
+            progress.close()
 
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
-        output_path = os.path.join(output_directory, SEAMLESS_FILE_LANDUSE_2021)
-        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
-            self.main, "確認",
-            "選択した2021年度版のデータ一式で、作成済みの2021年度版マスターを置き換えますか？",
-            QMessageBox.Yes, QMessageBox.No,
-        ):
-            return
-
-        progress = QProgressDialog("2021年度版の土地利用データを取り込んでいます", "", 0, 0, self.main)
-        progress.setCancelButton(None)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.show()
-        progress.setValue(0)
-
-        def report(completed, total):
-            progress.setLabelText(f"陸域ポリゴンの区画を準備しています（{completed} / {total}）")
-            progress.setMaximum(total)
-            progress.setValue(completed)
-
-        try:
-            master_path = import_landuse_2021(root_directory, output_directory)
-            master = QgsVectorLayer(str(master_path), "landuse_master", "ogr")
-            LanduseTiles(master).prepare(report)
-        finally:
-            progress.close()
-        self.seamless_processed.append(SEAMLESS_FILE_LANDUSE_2021)
+        filename = SEAMLESS_FILE_LANDUSE_2021
+        result = import_landuse_2021(root_directory, output_directory, review=self._review)
+        if self._report_result(filename, result):
+            self._prepare_tiles(os.path.join(output_directory, filename), LanduseTiles, "陸域ポリゴンの区画")
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
-        output_path = os.path.join(output_directory, SEAMLESS_FILE_FLOOD)
-        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
-            None,
-            "確認",
-            "既存のa31_flood.gpkgに洪水データを追加します。続けてもよろしいですか?",
-            QMessageBox.Yes,
-            QMessageBox.No,
-        ):
-            return
-
-        import_flood_files(root_directory, output_path)
-        self.seamless_processed.append(SEAMLESS_FILE_FLOOD)
+        filename = SEAMLESS_FILE_FLOOD
+        result = import_flood_files(root_directory, os.path.join(output_directory, filename), review=self._review)
+        self._report_result(filename, result)
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
-        output_path = os.path.join(output_directory, SEAMLESS_FILE_SEDIMENTS)
-        progress = QProgressDialog("土砂災害警戒区域を取り込んでいます", "", 0, 0, self.main)
-        progress.setCancelButton(None)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.show()
-        progress.setValue(0)
-
-        def report(completed, total):
-            progress.setLabelText(f"土砂災害警戒区域の区画を準備しています（{completed} / {total}）")
-            progress.setMaximum(total)
-            progress.setValue(completed)
-
-        try:
-            import_sediment_files(root_directory, output_path)
-            master = QgsVectorLayer(output_path, "sediment_master", "ogr")
-            SedimentTiles(master).prepare(report)
-        finally:
-            progress.close()
-        self.seamless_processed.append(SEAMLESS_FILE_SEDIMENTS)
+        filename = SEAMLESS_FILE_SEDIMENTS
+        output_path = os.path.join(output_directory, filename)
+        result = import_sediment_files(root_directory, output_path, review=self._review)
+        if self._report_result(filename, result):
+            self._prepare_tiles(output_path, SedimentTiles, "土砂災害警戒区域の区画")
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):
-        output_path = os.path.join(output_directory, SEAMLESS_FILE_TSUNAMI)
-        if os.path.exists(output_path) and QMessageBox.No == QMessageBox.question(
-            None,
-            "確認",
-            "既存のa40_tsunami.gpkgに津波データを追加します。続けてもよろしいですか?",
-            QMessageBox.Yes,
-            QMessageBox.No,
-        ):
-            return
+        filename = SEAMLESS_FILE_TSUNAMI
+        result = import_tsunami_files(root_directory, os.path.join(output_directory, filename), review=self._review)
+        self._report_result(filename, result)
 
-        import_tsunami_files(root_directory, output_path)
-        self.seamless_processed.append(SEAMLESS_FILE_TSUNAMI)
+    def _preprocess_polygons(self, root, directory, filename, hazard):
+        result = import_vectors(root, os.path.join(directory, filename), hazard, review=self._review)
+        self._report_result(filename, result)
 
     def preprocess_jisuberi(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "地すべりフォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
-
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_LANDSLIP)
-        )
-
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_LANDSLIP)
+        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_LANDSLIP, "地すべり")
 
     def preprocess_saigai(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "災害危険フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
-
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_DISASTER)
-        )
-
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_DISASTER)
+        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_DISASTER, "災害危険区域")
 
     def preprocess_surge(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "高潮フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
-
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_SURGE)
-        )
-
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_SURGE)
+        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_SURGE, "高潮")
 
     def preprocess_earthquake(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "地震フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
-
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_EARTHQUAKE)
-        )
-
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_EARTHQUAKE)
+        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_EARTHQUAKE, "地震")
 
     def preprocess_slope(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "傾斜度フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
-
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_SLOPE)
-        )
-
-        shutil.rmtree(extracted_dir)
-        self.seamless_processed.append(SEAMLESS_FILE_SLOPE)
+        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_SLOPE, "傾斜度")
 
     def preprocess_shikuchoson(self, root_directory: str, output_directory: str):
         extracted_dir = os.path.join(root_directory, "temp")

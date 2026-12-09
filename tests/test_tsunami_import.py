@@ -27,7 +27,7 @@ def test_tsunami_import_preserves_years_undated_files_and_repeated_source_ids(tm
     output = tmp_path / "a40_tsunami.gpkg"
     for year in (21, 23):
         with ZipFile(source / f"A40-{year}_07_GML.zip", "w") as archive:
-            archive.writestr(f"A40-{year}_07/A40-{year}_07.geojson", _geojson(1))
+            archive.writestr(f"A40-{year}_07/A40-{year}_07.geojson", _geojson(1).replace("140.01", f"140.{year}"))
             # The same layer is sometimes distributed in both formats.
             archive.writestr(f"A40-{year}_07/A40-{year}_07.shp", b"unused")
     (source / "undated.geojson").write_text(_geojson(1), encoding="utf-8")
@@ -57,5 +57,6 @@ def test_tsunami_import_closes_extracted_input_before_cleanup(tmp_path):
     with patch.object(gdal.Dataset, "__exit__", record_close):
         import_tsunami_files(source, tmp_path / "a40_tsunami.gpkg")
 
-    assert len(closed_inputs) == 1
+    assert closed_inputs
+    assert len(set(closed_inputs)) == 1
     assert not closed_inputs[0].exists()
