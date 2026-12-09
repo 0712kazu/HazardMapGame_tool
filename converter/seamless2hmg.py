@@ -813,7 +813,7 @@ def seamless2hmg_slope(
         slope_mesh = _handle_zero_polygon_hazard(mesh_lyr, constants.field_slope)
         return slope_mesh
 
-    # get only numeric values
+    # G04d marks missing angles as "unknown". The mean ignores NULL values.
     slope_filtered = processing.run(
         "native:fieldcalculator",
         {
@@ -822,7 +822,10 @@ def seamless2hmg_slope(
             "FIELD_TYPE": 0,
             "FIELD_LENGTH": 0,
             "FIELD_PRECISION": 0,
-            "FORMULA": ' "G04d_010" ',
+            "FORMULA": (
+                "CASE WHEN lower(trim(to_string(\"G04d_010\"))) = 'unknown' "
+                'THEN NULL ELSE "G04d_010" END'
+            ),
             "OUTPUT": "TEMPORARY_OUTPUT",
         },
     )["OUTPUT"]
