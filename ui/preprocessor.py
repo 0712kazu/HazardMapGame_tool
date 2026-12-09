@@ -5,7 +5,8 @@ import subprocess
 import csv
 
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
+from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog
+from qgis.core import QgsVectorLayer
 
 from constants import (
     INPUT_DIR_KOZUI,
@@ -31,6 +32,7 @@ from constants import (
     OUTPUT_DIR,
 )
 from converter.flood_import import import_flood_files
+from converter.sediment_tiles import SedimentTiles, import_sediment_files
 from converter.tsunami_import import import_tsunami_files
 from hmg_utils import (
     get_shapefiles_from_dir,
@@ -232,26 +234,26 @@ class Preprocessor:
         self.seamless_processed.append(SEAMLESS_FILE_FLOOD)
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(extracted_dir)
-        if len(shapefiles) == 0:
-            message = "土砂フォルダーにシェープファイルが存在しません。"
-            QMessageBox.information(None, "お知らせ", message)
-            shutil.rmtree(extracted_dir)
-            return
-        # get only polygon shapefiles
-        for shapefile in shapefiles:
-            if geom_type_from_shp(shapefile) != "POLYGON":
-                shapefiles.remove(shapefile)
+        output_path = os.path.join(output_directory, SEAMLESS_FILE_SEDIMENTS)
+        progress = QProgressDialog("土砂災害警戒区域を取り込んでいます", "", 0, 0, self.main)
+        progress.setCancelButton(None)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        progress.setValue(0)
 
-        # merge all shp to gpkg
-        merge_shapefiles(
-            shapefiles, os.path.join(output_directory, SEAMLESS_FILE_SEDIMENTS)
-        )
+        def report(completed, total):
+            progress.setLabelText(f"土砂災害警戒区域の区画を準備しています（{completed} / {total}）")
+            progress.setMaximum(total)
+            progress.setValue(completed)
 
-        shutil.rmtree(extracted_dir)
+        try:
+            import_sediment_files(root_directory, output_path)
+            master = QgsVectorLayer(output_path, "sediment_master", "ogr")
+            SedimentTiles(master).prepare(report)
+        finally:
+            progress.close()
         self.seamless_processed.append(SEAMLESS_FILE_SEDIMENTS)
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):

@@ -25,6 +25,7 @@ from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
 from converter import flood_area
+from converter.sediment_tiles import SedimentTiles
 from converter.inundation_categories import (
     FLOOD_V1_DEPTHS,
     FLOOD_V1_FIELDS,
@@ -137,11 +138,22 @@ def _sum_surfaces_intersect_meshes(
         },
     )["OUTPUT"]
 
+    return _sum_prepared_surfaces_intersect_meshes(
+        seamless_dissolved, mesh_lyr, calculate_field, value_field
+    )
+
+
+def _sum_prepared_surfaces_intersect_meshes(
+    prepared_lyr: QgsVectorLayer,
+    mesh_lyr: QgsVectorLayer,
+    calculate_field: str,
+    value_field="",
+) -> QgsVectorLayer:
     # intersect with mesh
     seamless_mesh_intersect = processing.run(
         "native:intersection",
         {
-            "INPUT": seamless_dissolved,
+            "INPUT": prepared_lyr,
             "OVERLAY": mesh_lyr,
             "INPUT_FIELDS": [],
             "OVERLAY_FIELDS": ["id"],
@@ -690,26 +702,18 @@ def seamless2hmg_tornado(
 def seamless2hmg_sediments(
     sediments_lyr: QgsVectorLayer, mesh_lyr: QgsVectorLayer, waku_lyr: QgsVectorLayer
 ) -> QgsVectorLayer:
-    # extract intersected polygons to avoid clip intersect error
-    sediments_clipped = _clip_with_valid_geometries(sediments_lyr, waku_lyr)
-
-    # Handle when there is no cliped features
-    if sediments_clipped.featureCount() == 0:
-        sediments_mesh = _handle_zero_polygon_hazard(
+    mask = SedimentTiles(sediments_lyr).mask_for_frame(waku_lyr)
+    display_name = f"seamless_{constants.field_sediments}"
+    remove_layer(display_name)
+    if mask.featureCount() == 0:
+        return _handle_zero_polygon_hazard(
             mesh_lyr, constants.field_sediments
         )
-        return sediments_mesh
-
-    add_to_map(sediments_clipped, f"seamless_{constants.field_sediments}")
-
-    sum_surface_mesh = _sum_surfaces_intersect_meshes(
-        sediments_clipped, mesh_lyr, constants.field_sediments
+    add_to_map(mask, display_name)
+    sum_surface_mesh = _sum_prepared_surfaces_intersect_meshes(
+        mask, mesh_lyr, constants.field_sediments
     )
-    inland_calculated_mesh = _adjust_inland_score(
-        sum_surface_mesh, constants.field_sediments
-    )
-
-    return inland_calculated_mesh
+    return _adjust_inland_score(sum_surface_mesh, constants.field_sediments)
 
 
 def seamless2hmg_tsunami(

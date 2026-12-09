@@ -99,8 +99,12 @@ def _tile_signature(history, extent):
     return digest.hexdigest()
 
 
-def load_or_build_tile(directory, history, extent, revision, build):
+def load_or_build_tile(
+    directory, history, extent, revision, build, *, read_cache=None, write_cache=None, hazard="浸水"
+):
     """Reuse the tile after unrelated source edits, or build it from its full history."""
+    read_cache = read_cache or cached_layers
+    write_cache = write_cache or save_cache
     revision_key = sha256(repr((CACHE_VERSION, extent.toString(), revision)).encode()).hexdigest()
     state_path = directory / "current.json"
     try:
@@ -111,28 +115,28 @@ def load_or_build_tile(directory, history, extent, revision, build):
         signature = state.get("signature")
         if isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature):
             path = directory / f"{signature}.gpkg"
-            if path.is_file() and (cached := cached_layers(path)) is not None:
+            if path.is_file() and (cached := read_cache(path)) is not None:
                 return cached
 
     signature = _tile_signature(history, extent)
     path = directory / f"{signature}.gpkg"
-    cached = cached_layers(path) if path.is_file() else None
+    cached = read_cache(path) if path.is_file() else None
     if cached is None:
-        cells, depths = build(extent)
+        layers = build(extent)
         if history_revision(history) != revision:
-            raise ValueError("浸水履歴データが区画の作成中に更新されました。再計算してください。")
+            raise ValueError(f"{hazard}の元データが区画の作成中に更新されました。再計算してください。")
         try:
-            save_cache(path, cells, depths)
+            write_cache(path, *layers)
         except PermissionError:
             # Another reader on Windows can already have this identical tile open.
-            if cached_layers(path) is None:
+            if read_cache(path) is None:
                 raise
-        cached = cached_layers(path)
+        cached = read_cache(path)
         if cached is None:
-            raise ValueError("保存した浸水処理用の区画を読み込めませんでした。")
+            raise ValueError(f"保存した{hazard}の処理用区画を読み込めませんでした。")
 
     if history_revision(history) != revision:
-        raise ValueError("浸水履歴データが区画の作成中に更新されました。再計算してください。")
+        raise ValueError(f"{hazard}の元データが区画の作成中に更新されました。再計算してください。")
     with TemporaryDirectory(dir=directory) as temporary:
         staged = Path(temporary) / state_path.name
         staged.write_text(json.dumps({"revision": revision_key, "signature": signature}), encoding="utf-8")
@@ -284,19 +288,19 @@ def cached_layers(path):
     return None
 
 
-def save_cache(path, cells, depths):
-    """Publish both layers together, so incomplete cache files are never reused."""
+def save_cache(path, *layers, hazard="洪水"):
+    """Publish all layers together, so incomplete cache files are never reused."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = "GPKG"
-        for layer in (cells, depths):
+        for layer in layers:
             options.layerName = layer.name()
             error = QgsVectorFileWriter.writeAsVectorFormatV3(
                 layer, str(staged), QgsProject.instance().transformContext(), options
             )
             if error[0] != QgsVectorFileWriter.NoError:
-                raise ValueError(f"洪水の処理用データを保存できませんでした: {error[1]}")
+                raise ValueError(f"{hazard}の処理用データを保存できませんでした: {error[1]}")
             options.actionOnExistingFile = QgsVectorFileWriter.CreateOrOverwriteLayer
         staged.replace(path)
