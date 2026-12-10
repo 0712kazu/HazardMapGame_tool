@@ -11,6 +11,7 @@ from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
 from converter.import_history import already_imported, record_import
+from converter.inundation_updates import last_feature_id, record_inundation_updates
 from converter.vector_import import append_in_transaction, translate_to_gpkg
 from hmg_utils import extract_sjis_zip
 
@@ -111,7 +112,7 @@ def _update_dataset(path):
     return dataset
 
 
-def _commit(destination, source, item, hazard, temporary, sql, before_append):
+def _commit(destination, source, item, hazard, temporary, sql, before_append, track_inundation):
     lock = QLockFile(str(destination) + ".import.lock")
     lock.setStaleLockTime(0)
     if not lock.tryLock():
@@ -126,6 +127,8 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append):
                 translate_to_gpkg(stage, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
                 with _update_dataset(stage) as target:
                     record_import(target, hazard, item)
+                    if track_inundation:
+                        record_inundation_updates(target, destination.stem)
                 stage.replace(destination)
             return True
 
@@ -133,10 +136,13 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append):
             if target.StartTransaction() != ogr.OGRERR_NONE:
                 raise ValueError("マスターの保存処理を開始できません。")
             try:
+                previous_fid = last_feature_id(target, destination.stem) if track_inundation else None
                 if before_append:
                     before_append(target, item)
                 append_in_transaction(target, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
                 record_import(target, hazard, item)
+                if track_inundation:
+                    record_inundation_updates(target, destination.stem, previous_fid)
                 if target.CommitTransaction() != ogr.OGRERR_NONE:
                     raise ValueError("マスターと取り込み記録を保存できません。")
             except Exception:
@@ -148,7 +154,8 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append):
 
 
 def import_vectors(root_directory, destination, hazard, *, accepts=None, source_sql=None,
-                   before_append=None, formats=(".shp", ".geojson"), review=None):
+                   before_append=None, formats=(".shp", ".geojson"), review=None,
+                   track_inundation=False):
     root = Path(root_directory).resolve()
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +215,9 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                     raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
                 with _open_vector(item.path) as source:
                     sql = source_sql(source, item) if source_sql else None
-                    imported = _commit(destination, source, item, hazard, temporary, sql, before_append)
+                    imported = _commit(
+                        destination, source, item, hazard, temporary, sql, before_append, track_inundation,
+                    )
                 if imported:
                     result.imported += 1
                 else:

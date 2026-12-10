@@ -48,7 +48,12 @@ def tiles_for_extent(rect):
     step = CACHE_TILE_SIZE
     for col in range(floor(rect.xMinimum() / step), ceil(rect.xMaximum() / step)):
         for row in range(floor(rect.yMinimum() / step), ceil(rect.yMaximum() / step)):
-            yield (col, row), QgsRectangle(col * step, row * step, (col + 1) * step, (row + 1) * step)
+            yield (col, row), tile_extent(col, row)
+
+
+def tile_extent(col, row):
+    step = CACHE_TILE_SIZE
+    return QgsRectangle(col * step, row * step, (col + 1) * step, (row + 1) * step)
 
 
 def history_revision(layer):
@@ -68,7 +73,7 @@ def history_revision(layer):
     return layer.source(), str(path), tuple(revisions)
 
 
-def _tile_signature(history, extent):
+def _tile_signature(history, extent, *, previous_signature=None):
     """Detect changes to the source features that can contribute to this tile."""
     project = QgsProject.instance()
     tile_crs = QgsCoordinateReferenceSystem("EPSG:3857")
@@ -78,6 +83,7 @@ def _tile_signature(history, extent):
     request = QgsFeatureRequest().setFilterRect(source_extent)
     request.setFlags(QgsFeatureRequest.ExactIntersect)
     signatures = []
+    previous_rows = []
     for feature in history.getFeatures(request):
         geometry = feature.geometry()
         if not source_extent.contains(geometry.boundingBox()):
@@ -89,18 +95,45 @@ def _tile_signature(history, extent):
                     continue
                 geometry = clipped
         attributes = tuple(None if value == NULL else str(value) for value in feature.attributes())
-        digest = sha256(repr(attributes).encode())
-        digest.update(bytes(geometry.asWkb()))
-        signatures.append(digest.digest())
+        wkb = bytes(geometry.asWkb())
+        if previous_signature is None:
+            signatures.append(_feature_signature(attributes, wkb))
+        else:
+            previous_rows.append((attributes, wkb))
     fields = tuple((field.name(), field.typeName()) for field in history.fields())
-    digest = sha256(repr((CACHE_VERSION, history.crs().toWkt(), fields)).encode())
+    crs = history.crs().toWkt()
+    if previous_signature is None:
+        return _signature(crs, fields, signatures)
+
+    # Appending a delivery can add columns to the master. If those columns
+    # are all NULL here, a cache from the earlier schema is still valid.
+    minimum = max(
+        (index + 1 for attributes, _ in previous_rows
+         for index, value in enumerate(attributes) if value is not None), default=0,
+    )
+    for count in range(len(fields) - 1, minimum - 1, -1):
+        signatures = [_feature_signature(attributes[:count], wkb) for attributes, wkb in previous_rows]
+        if _signature(crs, fields[:count], signatures) == previous_signature:
+            return count
+    return None
+
+
+def _feature_signature(attributes, wkb):
+    digest = sha256(repr(attributes).encode())
+    digest.update(wkb)
+    return digest.digest()
+
+
+def _signature(crs, fields, signatures):
+    digest = sha256(repr((CACHE_VERSION, crs, fields)).encode())
     for signature in sorted(signatures):
         digest.update(signature)
     return digest.hexdigest()
 
 
 def load_or_build_tile(
-    directory, history, extent, revision, build, *, read_cache=None, write_cache=None, hazard="浸水"
+    directory, history, extent, revision, build, *, read_cache=None, write_cache=None,
+    hazard="浸水", reuse_appended_fields=False,
 ):
     """Reuse the tile after unrelated source edits, or build it from its full history."""
     read_cache = read_cache or cached_layers
@@ -111,16 +144,27 @@ def load_or_build_tile(
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
-    if isinstance(state, dict) and state.get("revision") == revision_key:
-        signature = state.get("signature")
-        if isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature):
-            path = directory / f"{signature}.gpkg"
-            if path.is_file() and (cached := read_cache(path)) is not None:
-                return cached
+    if not isinstance(state, dict):
+        state = {}
+    previous_signature = state.get("signature")
+    previous_path = None
+    if isinstance(previous_signature, str) and re.fullmatch(r"[0-9a-f]{64}", previous_signature):
+        previous_path = directory / f"{previous_signature}.gpkg"
+        if (state.get("revision") == revision_key and previous_path.is_file()
+                and (cached := read_cache(previous_path)) is not None):
+            return cached
 
     signature = _tile_signature(history, extent)
     path = directory / f"{signature}.gpkg"
     cached = read_cache(path) if path.is_file() else None
+    field_count = len(history.fields())
+    previous_count = state.get("field_count")
+    if (cached is None and reuse_appended_fields and previous_path is not None
+            and previous_path.is_file()
+            and (not isinstance(previous_count, int) or previous_count < field_count)):
+        compatible_count = _tile_signature(history, extent, previous_signature=previous_signature)
+        if compatible_count is not None and (cached := read_cache(previous_path)) is not None:
+            signature, field_count = previous_signature, compatible_count
     if cached is None:
         layers = build(extent)
         if history_revision(history) != revision:
@@ -139,7 +183,9 @@ def load_or_build_tile(
         raise ValueError(f"{hazard}の元データが区画の作成中に更新されました。再計算してください。")
     with TemporaryDirectory(dir=directory) as temporary:
         staged = Path(temporary) / state_path.name
-        staged.write_text(json.dumps({"revision": revision_key, "signature": signature}), encoding="utf-8")
+        staged.write_text(json.dumps({
+            "revision": revision_key, "signature": signature, "field_count": field_count,
+        }), encoding="utf-8")
         staged.replace(state_path)
     return cached
 

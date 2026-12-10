@@ -1,5 +1,6 @@
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import processing
 from qgis.PyQt.QtCore import QMetaType
@@ -25,6 +26,7 @@ from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
 from converter import flood_area
+from converter.inundation_updates import inundation_updates
 from converter.sediment_tiles import SedimentTiles
 from converter.inundation_categories import (
     FLOOD_V1_DEPTHS,
@@ -551,6 +553,58 @@ def _build_area_tile(history, extent, standardize, feedback):
     return flood_area.volume_cells(depths, extent), depths
 
 
+def _area_cache_directory(history, field):
+    source_key = sha256(history.source().encode()).hexdigest()
+    profile = Path(QgsApplication.qgisSettingsDirPath())
+    return profile / "hmg" / f"{field}_area" / source_key
+
+
+def prepare_imported_inundation_tiles(path, field, progress):
+    """Prepare only the master regions changed by committed imports."""
+    updates = inundation_updates(path)
+    if not updates:
+        return 0, []
+    history = QgsVectorLayer(str(path), field, "ogr")
+    revision = flood_area.history_revision(history)
+    if not history.isValid() or revision is None:
+        raise ValueError(f"浸水履歴を開けません: {path}")
+    standardize = _standardize_flood_depth if field == constants.field_kozui else _standardize_tsunami_depth
+    cache_dir = _area_cache_directory(history, field)
+    pending = []
+    for col, row, generation in updates:
+        marker = cache_dir / f"{col}_{row}" / "import-generation"
+        if marker.is_file() and marker.read_text(encoding="ascii") == generation:
+            continue
+        pending.append((col, row, generation, marker))
+
+    feedback = QgsProcessingFeedback()
+    progress(0, len(pending))
+    errors = []
+    for index, (col, row, generation, marker) in enumerate(pending, start=1):
+        extent = flood_area.tile_extent(col, row)
+        try:
+            _prepare_area_tile(history, marker.parent, extent, revision, standardize, feedback)
+            with TemporaryDirectory(dir=marker.parent) as temporary:
+                staged = Path(temporary) / marker.name
+                staged.write_text(generation, encoding="ascii")
+                staged.replace(marker)
+        except Exception as error:
+            errors.append(f"区画 {col}_{row}: {error}")
+        progress(index, len(pending))
+    return len(pending) - len(errors), errors
+
+
+def _prepare_area_tile(history, directory, extent, revision, standardize, feedback):
+    def build(tile_extent):
+        return _build_area_tile(history, tile_extent, standardize, feedback)
+
+    if revision is None:
+        return build(extent)
+    return flood_area.load_or_build_tile(
+        directory, history, extent, revision, build, reuse_appended_fields=True,
+    )
+
+
 def _area_display(tile_depths, waku_lyr, field, feedback):
     clipped = [
         processing.run(
@@ -594,23 +648,15 @@ def _area_weighted_hazard(
         extent.combineExtentWith(mesh_lyr.extent())
         revision = flood_area.history_revision(history)
         feedback = QgsProcessingFeedback()
-        source_key = sha256(history.source().encode()).hexdigest()
-        profile = Path(QgsApplication.qgisSettingsDirPath())
-        cache_dir = profile / "hmg" / f"{field}_area" / source_key
+        cache_dir = _area_cache_directory(history, field)
         tiles = list(flood_area.tiles_for_extent(extent))
         progress_bar.setRange(0, len(tiles))
         tile_cells, tile_depths = [], []
 
-        def build(tile_extent):
-            return _build_area_tile(history, tile_extent, standardize, feedback)
-
         for completed, ((col, row), tile_extent) in enumerate(tiles, start=1):
-            if revision is None:
-                cells, depths = build(tile_extent)
-            else:
-                cells, depths = flood_area.load_or_build_tile(
-                    cache_dir / f"{col}_{row}", history, tile_extent, revision, build,
-                )
+            cells, depths = _prepare_area_tile(
+                history, cache_dir / f"{col}_{row}", tile_extent, revision, standardize, feedback,
+            )
             tile_cells.append((tile_extent, cells))
             tile_depths.append(depths)
             progress_bar.setValue(completed)

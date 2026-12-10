@@ -31,5 +31,7 @@ def _tsunami_sql(source, item):
 
 
 def import_tsunami_files(root_directory, output_path, *, review=None):
-    return import_vectors(root_directory, output_path, "津波", accepts=_accept_tsunami,
-                          source_sql=_tsunami_sql, review=review)
+    return import_vectors(
+        root_directory, output_path, "津波", accepts=_accept_tsunami,
+        source_sql=_tsunami_sql, review=review, track_inundation=True,
+    )

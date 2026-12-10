@@ -31,10 +31,13 @@ from constants import (
     SEAMLESS_FILE_CITIES,
     SEAMLESS_FILE_LANDUSE_2021,
     OUTPUT_DIR,
+    field_kozui,
+    field_tsunami,
 )
 from converter.flood_import import import_flood_files
 from converter.landuse import LanduseTiles, import_landuse_2021
 from converter.seamless_import import import_vectors
+from converter.seamless2hmg import prepare_imported_inundation_tiles
 from converter.sediment_tiles import SedimentTiles, import_sediment_files
 from converter.tsunami_import import import_tsunami_files
 from ui.import_history import review_import_sources, show_import_history
@@ -177,7 +180,7 @@ class Preprocessor:
         self.import_errors.extend(f"{filename} · {error}" for error in result.errors)
         return result.imported
 
-    def _prepare_tiles(self, path, tile_class, label):
+    def _with_tile_progress(self, label, prepare):
         progress = QProgressDialog(f"{label}を準備しています", "", 0, 0, self.main)
         progress.setCancelButton(None)
         progress.setWindowModality(Qt.WindowModal)
@@ -192,10 +195,21 @@ class Preprocessor:
             progress.setValue(completed)
 
         try:
-            master = QgsVectorLayer(path, "seamless_master", "ogr")
-            tile_class(master).prepare(report)
+            return prepare(report)
         finally:
             progress.close()
+
+    def _prepare_tiles(self, path, tile_class, label):
+        master = QgsVectorLayer(path, "seamless_master", "ogr")
+        self._with_tile_progress(label, tile_class(master).prepare)
+
+    def _prepare_inundation_updates(self, path, field, label):
+        completed, errors = self._with_tile_progress(
+            label, lambda report: prepare_imported_inundation_tiles(path, field, report),
+        )
+        if completed:
+            self.seamless_processed.append(f"{label}　更新 {completed}区画")
+        self.import_errors.extend(f"{label} · {error}" for error in errors)
 
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_LANDUSE_2021
@@ -205,8 +219,11 @@ class Preprocessor:
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_FLOOD
-        result = import_flood_files(root_directory, os.path.join(output_directory, filename), review=self._review)
+        path = os.path.join(output_directory, filename)
+        result = import_flood_files(root_directory, path, review=self._review)
         self._report_result(filename, result)
+        if not result.cancelled:
+            self._prepare_inundation_updates(path, field_kozui, "洪水の浸水区画")
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_SEDIMENTS
@@ -217,8 +234,11 @@ class Preprocessor:
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_TSUNAMI
-        result = import_tsunami_files(root_directory, os.path.join(output_directory, filename), review=self._review)
+        path = os.path.join(output_directory, filename)
+        result = import_tsunami_files(root_directory, path, review=self._review)
         self._report_result(filename, result)
+        if not result.cancelled:
+            self._prepare_inundation_updates(path, field_tsunami, "津波の浸水区画")
 
     def _preprocess_polygons(self, root, directory, filename, hazard):
         result = import_vectors(root, os.path.join(directory, filename), hazard, review=self._review)

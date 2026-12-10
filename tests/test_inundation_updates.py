@@ -1,0 +1,138 @@
+import json
+from unittest.mock import patch
+
+from qgis.core import QgsPointXY, QgsProcessingFeedback, QgsVectorLayer
+
+import constants
+from converter import flood_area, seamless2hmg
+from converter.flood_import import import_flood_files
+from converter.inundation_updates import inundation_updates
+from converter.tsunami_import import import_tsunami_files
+
+
+def _feature(left, right, properties):
+    return {
+        "type": "Feature", "properties": properties, "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[left, 41], [right, 41], [right, 59], [left, 59], [left, 41]]],
+        },
+    }
+
+
+def _write(path, features):
+    path.write_text(json.dumps({
+        "type": "FeatureCollection", "features": features,
+        "crs": {"type": "name", "properties": {"name": "EPSG:3857"}},
+    }), encoding="utf-8")
+
+
+def _cache_file(directory):
+    signature = json.loads((directory / "current.json").read_text())["signature"]
+    return directory / f"{signature}.gpkg"
+
+
+def _depth_at(directory, x):
+    _, depths = flood_area.cached_layers(_cache_file(directory))
+    point = QgsPointXY(x, 50)
+    return next(f["depth"] for f in depths.getFeatures() if f.geometry().contains(point))
+
+
+def _check_update(tmp_path, field, import_files, old_props, new_props, original_depth, added_depth):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    master = tmp_path / f"{field}.gpkg"
+    old_file = input_dir / "original.geojson"
+    _write(old_file, [
+        _feature(61, 99, old_props), _feature(40061, 40079, old_props),
+    ])
+    assert import_files(input_dir, master).imported == 1
+    cache_dir = tmp_path / "cache"
+    untouched = cache_dir / "2_0"
+    touched = cache_dir / "0_0"
+    second_tile = cache_dir / "1_0"
+    prepare = seamless2hmg.prepare_imported_inundation_tiles
+    with patch.object(seamless2hmg, "_area_cache_directory", side_effect=(
+        lambda history, field, variant="": cache_dir / "coastal" if variant else cache_dir
+    )):
+        assert prepare(master, field, lambda *_: None) == (2, [])
+        old_cache = _cache_file(untouched)
+        old_cache_time = old_cache.stat().st_mtime_ns
+        old_update = (untouched / "import-generation").read_text()
+        state_path = untouched / "current.json"
+        state = json.loads(state_path.read_text())
+        del state["field_count"]  # Layout written by the previous version.
+        old_state = json.dumps(state).encode()
+        state_path.write_bytes(old_state)
+
+        _write(input_dir / "additional.geojson", [
+            _feature(61, 79, new_props), _feature(19991, 20029, new_props),
+        ])
+        result = import_files(input_dir, master)
+        assert (result.imported, result.skipped, result.errors) == (1, 1, [])
+        assert [update[:2] for update in inundation_updates(master)] == [(0, 0), (1, 0), (2, 0)]
+        assert prepare(master, field, lambda *_: None) == (2, [])
+        assert (untouched / "current.json").read_bytes() == old_state
+        assert not (cache_dir / "3_0").exists()
+        assert _depth_at(touched, 70) == original_depth
+        assert _depth_at(touched, 90) == original_depth
+        assert _depth_at(touched, 19995) == added_depth
+        assert _depth_at(second_tile, 20010) == added_depth
+
+        history = QgsVectorLayer(str(master), field, "ogr")
+        assert history.featureCount() == 4
+        with patch.object(seamless2hmg, "_build_area_tile", side_effect=AssertionError("expected cache reuse")):
+            assert prepare(master, field, lambda *_: None) == (0, [])
+            seamless2hmg._prepare_area_tile(
+                history, untouched, flood_area.tile_extent(2, 0), flood_area.history_revision(history),
+                None, QgsProcessingFeedback(),
+            )
+        assert _cache_file(untouched) == old_cache
+        assert old_cache.stat().st_mtime_ns == old_cache_time
+        assert (untouched / "import-generation").read_text() == old_update
+        assert _depth_at(untouched, 40070) == original_depth
+
+
+def test_flood_append_prepares_only_affected_tiles_and_keeps_history(qgis_app, tmp_path):
+    _check_update(tmp_path, constants.field_kozui, import_flood_files,
+                  {"A31_001": 14}, {"A31a_205": 1}, 3, 0.2)
+
+
+def test_tsunami_append_prepares_only_affected_tiles_and_keeps_history(qgis_app, tmp_path):
+    _check_update(tmp_path, constants.field_tsunami, import_tsunami_files,
+                  {"A40_003": "3m以上～5m未満"},
+                  {"A40_003": "0.5m以上 ～ 1m未満", "A40_002": "14"}, 4, 0.7)
+
+
+def test_failed_cache_is_retried_without_reimporting(qgis_app, tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    master = tmp_path / "tsunami.gpkg"
+    _write(source / "tsunami.geojson", [_feature(61, 79, {"A40_003": "0.5m以上 ～ 1m未満"})])
+    assert import_tsunami_files(source, master).imported == 1
+    prepare = seamless2hmg.prepare_imported_inundation_tiles
+    with patch.object(seamless2hmg, "_area_cache_directory", side_effect=(
+        lambda history, field, variant="": tmp_path / ("coastal" if variant else "cache")
+    )):
+        with patch.object(seamless2hmg, "_build_area_tile", side_effect=OSError("temporary cache error")):
+            assert prepare(master, constants.field_tsunami, lambda *_: None) == (
+                0, ["区画 0_0: temporary cache error"],
+            )
+        assert import_tsunami_files(source, master).skipped == 1
+        assert prepare(master, constants.field_tsunami, lambda *_: None) == (1, [])
+        assert prepare(master, constants.field_tsunami, lambda *_: None) == (0, [])
+        assert QgsVectorLayer(str(master), "tsunami", "ogr").featureCount() == 1
+
+
+def test_gaps_between_parts_are_not_queued(qgis_app, tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    master = tmp_path / "flood.gpkg"
+    feature = _feature(19961, 19979, {"A31_001": 11})
+    other = _feature(40061, 40079, {"A31_001": 11})
+    feature["geometry"] = {
+        "type": "MultiPolygon",
+        "coordinates": [item["geometry"]["coordinates"] for item in (feature, other)],
+    }
+    _write(source / "flood.geojson", [feature])
+    assert import_flood_files(source, master).imported == 1
+    assert [update[:2] for update in inundation_updates(master)] == [(0, 0), (2, 0)]

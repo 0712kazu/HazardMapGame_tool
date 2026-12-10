@@ -19,4 +19,6 @@ def _accept_flood(layer, path):
 
 
 def import_flood_files(root_directory, output_path, *, review=None):
-    return import_vectors(root_directory, output_path, "洪水", accepts=_accept_flood, review=review)
+    return import_vectors(
+        root_directory, output_path, "洪水", accepts=_accept_flood, review=review, track_inundation=True,
+    )
