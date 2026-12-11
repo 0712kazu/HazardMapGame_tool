@@ -19,6 +19,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from scoring.qgis_layer import GAME_SCORES_STALE, LayerScoringError, ordinary_scoring_layer
+
 
 GAME_FIELDS = ("ID", "land_rate", "A31", "A33", "A40", "HZD")
 SOURCE_FIELDS = ("id", "land_rate", "A31", "A33", "A40", "HZD")
@@ -83,18 +85,22 @@ def _land_rate(value, feature_id: int) -> float:
     return rate
 
 
-def _validate_source(layer: QgsVectorLayer) -> None:
+def _validate_processing_source(layer: QgsVectorLayer) -> None:
     if layer is None or not layer.isValid():
         raise OutputValidationError("有効なmesh_scoreレイヤーを選択してください")
     if QgsWkbTypes.geometryType(layer.wkbType()) != QgsWkbTypes.PolygonGeometry:
         raise OutputValidationError("mesh_scoreはポリゴンレイヤーである必要があります")
-    missing = [name for name in SOURCE_FIELDS if name not in layer.fields().names()]
-    if missing:
-        raise OutputValidationError(
-            "出力に必要なフィールドがありません: " + ", ".join(missing)
-        )
     if layer.featureCount() == 0:
         raise OutputValidationError("出力対象のメッシュがありません")
+
+
+def _validate_source(layer: QgsVectorLayer) -> None:
+    _validate_processing_source(layer)
+    missing = [name for name in SOURCE_FIELDS if name not in layer.fields().names()]
+    if missing or layer.customProperty(GAME_SCORES_STALE, False):
+        raise OutputValidationError(
+            "サイガイ防衛隊用の点数を計算／再計算してから出力してください。"
+        )
 
 
 def _make_game_layer(source: QgsVectorLayer) -> QgsVectorLayer:
@@ -214,6 +220,23 @@ def _validate_game_output(path: str, expected_count: int) -> None:
         )
     if layer.featureCount() != expected_count:
         raise OutputValidationError("ゲーム用GeoJSONのメッシュ数が一致しません")
+
+
+def export_processing_data(
+    source: QgsVectorLayer, output_directory: str, file_prefix: str, rank_fields,
+) -> str:
+    """Export ordinary HMG mesh data without fields derived for the game."""
+    _validate_processing_source(source)
+    if not output_directory:
+        raise OutputValidationError("出力先フォルダーを指定してください")
+    os.makedirs(output_directory, exist_ok=True)
+    path = os.path.join(output_directory, f"{safe_file_prefix(file_prefix)}_hmg_analysis.gpkg")
+    try:
+        ordinary = ordinary_scoring_layer(source, rank_fields)
+    except LayerScoringError as error:
+        raise OutputValidationError(str(error)) from error
+    _write_layer(ordinary, path, "GPKG", "mesh_score")
+    return path
 
 
 def export_game_data(

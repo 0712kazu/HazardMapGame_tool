@@ -10,8 +10,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from output.game_data_exporter import GAME_FIELDS, export_game_data
-from scoring.qgis_layer import calculate_layer_scores
+from output.game_data_exporter import GAME_FIELDS, export_game_data, export_processing_data
+from scoring.qgis_layer import OUTPUT_FIELDS, calculate_hazard_total, calculate_layer_scores
 
 
 def _square(x):
@@ -101,3 +101,17 @@ def test_scoring_recalculation_and_game_export_are_consistent(tmp_path):
     assert tuple(game_layer.fields().names()) == GAME_FIELDS
     assert QgsWkbTypes.isMultiType(game_layer.wkbType())
     assert game_layer.crs().authid() == "EPSG:4326"
+
+def test_ordinary_export_preserves_hazard_total_without_game_fields(tmp_path):
+    layer = _scoring_layer()
+    calculate_layer_scores(layer, hzd_multiplier=2)
+    calculate_hazard_total(layer, ["t_flood"])
+
+    path = export_processing_data(layer, str(tmp_path), "通常版", ["t_flood", "t_tsunami"])
+    ordinary = QgsVectorLayer(path, "ordinary", "ogr")
+    assert ordinary.isValid()
+    assert [row["hazard"] for row in ordinary.getFeatures()] == [0, 2, 5, 12]
+    assert set(ordinary.fields().names()).isdisjoint(OUTPUT_FIELDS.values())
+    assert [row["hazard"] for row in layer.getFeatures()] == [0, 1, 3, 6]
+    assert "HZD" in layer.fields().names()
+    assert not list(tmp_path.glob("*.geojson"))

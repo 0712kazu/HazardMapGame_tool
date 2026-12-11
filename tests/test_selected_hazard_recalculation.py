@@ -1,5 +1,6 @@
-from qgis.core import QgsFeature, QgsVectorLayer
+from qgis.core import QgsFeature, QgsProject, QgsVectorLayer
 
+from scoring.qgis_layer import GAME_SCORES_STALE, OUTPUT_FIELDS
 from ui.main_window import MainWindow
 
 
@@ -57,3 +58,52 @@ def test_only_selected_hazard_rank_is_recalculated():
     assert [row["t_sediment"] for row in rows] == [5, 5]
     assert [row["t_slope"] for row in rows] == [4, 4]
     assert [row["t_tsunami"] for row in rows] == [3, 3]
+
+
+def test_scoring_mode_keeps_pdf_total_separate_from_game_scores(monkeypatch):
+    window = MainWindow()
+    classifier = window.hmg_data_classifier
+    exporter = window.pdf_exporter
+    layer = _layer_with_existing_scores()
+    project = QgsProject.instance()
+    existing_ids = set(project.mapLayers())
+    project.addMapLayer(layer)
+    monkeypatch.setattr("ui.hmg_data_classifier.QMessageBox.information", lambda *args: None)
+    try:
+        window.mesh_score_layer_combobox.setLayer(layer)
+        classifier.recalculation_target.setCurrentIndex(1)
+        assert classifier.normal_mode.isChecked()
+        assert exporter.export_data_button.text() == "処理データを出力"
+
+        classifier._set_classified_hazard_score()
+        assert [row["hazard"] for row in layer.getFeatures()] == [12, 17]
+        assert exporter._check_hazard_fields(layer) == []
+        assert set(layer.fields().names()).isdisjoint({"A31", "A33", "A40", "HZD"})
+
+        classifier.game_mode.setChecked(True)
+        assert exporter.export_data_button.text() == "処理データ・ゲームデータを出力"
+        classifier.hzd_multiplier.setValue(2)
+        classifier._set_classified_hazard_score()
+        assert [(row["t_tsunami"], row["A40"], row["HZD"]) for row in layer.getFeatures()] == [
+            (3, 3, 18), (3, 3, 28),
+        ]
+        answer = exporter._total_hazard_score(layer)
+        assert [row["hazard"] for row in answer.getFeatures()] == [12, 17]
+        assert "HZD" not in answer.fields().names()
+        window.checkBox_hmg06.setChecked(False)
+        assert [row["hazard"] for row in exporter._total_hazard_score(layer).getFeatures()] == [8, 13]
+        window.checkBox_hmg06.setChecked(True)
+
+        classifier.normal_mode.setChecked(True)
+        assert not layer.labelsEnabled()
+        window.checkBox_hmg06.setChecked(False)
+        classifier._set_classified_hazard_score()
+        assert [row["hazard"] for row in layer.getFeatures()] == [8, 13]
+        assert set(layer.fields().names()).isdisjoint(OUTPUT_FIELDS.values())
+        classifier.game_mode.setChecked(True)
+        classifier._set_classified_hazard_score()
+        assert not layer.customProperty(GAME_SCORES_STALE, False)
+        assert classifier.hzd_multiplier.value() == 2
+    finally:
+        window.close()
+        project.removeMapLayers(list(set(project.mapLayers()) - existing_ids))

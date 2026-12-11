@@ -4,12 +4,15 @@ import sqlite3
 from qgis.PyQt.QtCore import QVariant
 from qgis.PyQt.QtWidgets import (
     QComboBox,
+    QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSpinBox,
     QWidget,
 )
@@ -37,7 +40,15 @@ from hmg_utils import (
 )
 from modules import pyqtgraph as pg
 from output.map_package import read_map_package, save_map_package
-from scoring.qgis_layer import LayerScoringError, calculate_layer_scores
+from scoring.qgis_layer import (
+    GAME_SCORES_STALE,
+    ORDINARY_RANK_FIELDS,
+    OUTPUT_FIELDS,
+    LayerScoringError,
+    calculate_hazard_total,
+    calculate_layer_scores,
+    ordinary_scoring_layer,
+)
 from scoring.score_summary import format_score_summary
 from scoring.classification import (
     classify_standard_deviation_ranks,
@@ -151,6 +162,38 @@ class HMGDataClassifier:
         if button_layout is None:
             return
 
+        mode = QWidget(self.main)
+        mode_layout = QHBoxLayout(mode)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        self.normal_mode = QRadioButton("通常版", mode)
+        self.normal_mode.setObjectName("radioButton_normal_scoring")
+        self.game_mode = QRadioButton("守れ！サイガイ防衛隊", mode)
+        self.game_mode.setObjectName("radioButton_saigaiboueitai_scoring")
+        mode_layout.addWidget(self.normal_mode)
+        mode_layout.addWidget(self.game_mode)
+        self.normal_mode.setChecked(True)
+        self.game_mode.toggled.connect(self._update_visible_total)
+
+        ordinary = QWidget(self.main)
+        ordinary_layout = QHBoxLayout(ordinary)
+        ordinary_layout.setContentsMargins(0, 0, 0, 0)
+        ordinary_layout.addWidget(QLabel("合計する災害", ordinary))
+        for field, label, page in (
+            ("flood", "洪水", "hmg09"), ("sediment", "土砂災害", "hmg10"),
+            ("slope", "傾斜度", "hmg06"), ("tsunami", "津波", "hmg11"),
+        ):
+            pdf_checkbox = getattr(self.main, f"checkBox_{page}")
+            checkbox = QCheckBox(label, ordinary)
+            checkbox.setObjectName(f"checkBox_total_{field}")
+            checkbox.setToolTip("PDF出力画面の災害選択と共通です")
+            checkbox.setChecked(pdf_checkbox.isChecked())
+            checkbox.toggled.connect(pdf_checkbox.setChecked)
+            pdf_checkbox.toggled.connect(checkbox.setChecked)
+            ordinary_layout.addWidget(checkbox)
+        ordinary_layout.addStretch()
+        self.normal_mode.toggled.connect(ordinary.setVisible)
+        self.main.scrollAreaWidgetContents.layout().addWidget(ordinary, 4, 0)
+
         self.recalculation_target = QComboBox(self.main)
         self.recalculation_target.setObjectName("recalculation_target")
         self.recalculation_target.addItem("全災害（初回・一括）", "all")
@@ -170,6 +213,7 @@ class HMGDataClassifier:
         self.hzd_multiplier.setDecimals(3)
         self.hzd_multiplier.setSingleStep(0.05)
         self.hzd_multiplier.setValue(1.0)
+        self.hzd_multiplier.valueChanged.connect(self._hzd_multiplier_changed)
 
         self.recalculate_multiplier_button = QPushButton(
             "目標点から倍率を再計算", self.main
@@ -184,19 +228,23 @@ class HMGDataClassifier:
         self.game_score_status = QLabel("未計算", self.main)
         self.game_score_status.setObjectName("label_game_score_status")
 
+        settings = QWidget(self.main)
+        settings_layout = QHBoxLayout(settings)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.addWidget(QLabel("目標最高点", settings))
+        settings_layout.addWidget(self.hzd_target_maximum)
+        settings_layout.addWidget(QLabel("総合得点倍率", settings))
+        settings_layout.addWidget(self.hzd_multiplier)
+        settings_layout.addWidget(self.recalculate_multiplier_button)
+        settings_layout.addWidget(self.game_score_status)
+        self.game_mode.toggled.connect(settings.setVisible)
+        settings.hide()
+
         button_index = button_layout.indexOf(self.main.pushButton_classify)
-        button_layout.insertWidget(button_index, QLabel("再計算対象", self.main))
-        button_layout.insertWidget(button_index + 1, self.recalculation_target)
-        button_layout.insertWidget(button_index + 2, QLabel("目標最高点", self.main))
-        button_layout.insertWidget(button_index + 3, self.hzd_target_maximum)
-        button_layout.insertWidget(
-            button_index + 4, QLabel("総合得点倍率", self.main)
-        )
-        button_layout.insertWidget(button_index + 5, self.hzd_multiplier)
-        button_layout.insertWidget(
-            button_index + 6, self.recalculate_multiplier_button
-        )
-        button_layout.insertWidget(button_index + 7, self.game_score_status)
+        button_layout.insertWidget(button_index, mode)
+        button_layout.insertWidget(button_index + 1, QLabel("再計算対象", self.main))
+        button_layout.insertWidget(button_index + 2, self.recalculation_target)
+        button_layout.insertWidget(button_index + 3, settings)
         self.main.pushButton_classify.setText("点数を計算／再計算")
 
     def _update_game_score_status(self, result):
@@ -237,6 +285,24 @@ class HMGDataClassifier:
         configure_hmg_layer_tree()
         return result
 
+    def _update_visible_total(self, game_mode):
+        score = self.main.mesh_score_layer_combobox.currentLayer()
+        if score is None:
+            return
+        field = "HZD" if game_mode else constants.field_hazard_score
+        score.setLabelsEnabled(
+            score.customProperty("hmg/score-field", "") == field
+            and (not game_mode or not score.customProperty(GAME_SCORES_STALE, False))
+        )
+        score.triggerRepaint()
+
+    def _hzd_multiplier_changed(self, _value):
+        self.hzd_multiplier_initialized = True
+        score = self.main.mesh_score_layer_combobox.currentLayer()
+        if score is not None and "HZD" in score.fields().names():
+            score.setCustomProperty(GAME_SCORES_STALE, True)
+            self._update_visible_total(self.game_mode.isChecked())
+
     def _save_hmg_map(self):
         score = self.main.mesh_score_layer_combobox.currentLayer()
         if score is None or not (
@@ -244,6 +310,12 @@ class HMGDataClassifier:
             or any(field.startswith("t_") for field in score.fields().names())
         ):
             QMessageBox.information(self.main, "HMGマップを保存", "点数付きメッシュを選択してください。")
+            return
+        if self.game_mode.isChecked() and (
+            not set(OUTPUT_FIELDS.values()).issubset(score.fields().names())
+            or score.customProperty(GAME_SCORES_STALE, False)
+        ):
+            QMessageBox.information(self.main, "HMGマップを保存", "サイガイ防衛隊用の点数を計算／再計算してください。")
             return
         path, _ = QFileDialog.getSaveFileName(
             self.main, "HMGマップを保存", "HMGマップ.gpkg", "GeoPackage (*.gpkg)",
@@ -258,8 +330,12 @@ class HMGDataClassifier:
             ) != QMessageBox.Yes:
                 return
         try:
+            if not self.game_mode.isChecked():
+                rank_fields = self.main.pdf_exporter.selected_rank_fields()
+                score = ordinary_scoring_layer(score, rank_fields)
+                style_hmg_score_layer(score, constants.field_hazard_score)
             save_map_package(path, score)
-        except (OSError, ValueError, sqlite3.Error) as error:
+        except (OSError, ValueError, sqlite3.Error, LayerScoringError) as error:
             QMessageBox.warning(self.main, "HMGマップを保存できません", str(error))
             return
         QMessageBox.information(self.main, "HMGマップを保存", f"保存しました。\n{path}")
@@ -292,21 +368,27 @@ class HMGDataClassifier:
             if field.startswith("t_"):
                 add_to_map(hmg_hazard_view(score, field[2:]), f"mesh_score_{field[2:]}")
         game_mode = score.customProperty("hmg/score-field", "") == "HZD"
-        if hasattr(self, "game_mode"):
-            (self.game_mode if game_mode else self.normal_mode).setChecked(True)
+        self.main.mesh_score_layer_combobox.setLayer(score)
+        (self.game_mode if game_mode else self.normal_mode).setChecked(True)
+        saved_ranks = score.customProperty(ORDINARY_RANK_FIELDS)
+        if not game_mode and saved_ranks is not None:
+            self.main.pdf_exporter.restore_rank_selection(saved_ranks)
         self.hzd_multiplier_initialized = False
         if game_mode and "hzd_multiplier" in score.fields().names():
             feature = next(score.getFeatures(QgsFeatureRequest().setLimit(1)), None)
             if feature is not None and isinstance(feature["hzd_multiplier"], (float, int)):
+                self.hzd_multiplier.blockSignals(True)
                 self.hzd_multiplier.setValue(feature["hzd_multiplier"])
+                self.hzd_multiplier.blockSignals(False)
                 self.hzd_multiplier_initialized = True
-        self.main.mesh_score_layer_combobox.setLayer(score)
         ensure_hmg_basemaps()
         configure_hmg_layer_tree()
         self.canvas.setExtent(layers.get("waku", score).extent())
         self.canvas.refresh()
 
     def _recalculate_hzd_multiplier(self):
+        if not self.game_mode.isChecked():
+            return
         mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
         if not mesh_score_layer:
             QMessageBox.information(
@@ -809,58 +891,58 @@ class HMGDataClassifier:
             mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
 
             target = self.recalculation_target.currentData()
+            game_mode = self.game_mode.isChecked()
+            layer_fields = set(mesh_score_layer.fields().names())
             hazards = (
                 list(constants.hazards_ui_names)
                 if target == "all"
                 else [target]
             )
+            if target == "all" and not game_mode:
+                hazards = [
+                    hazard for hazard in hazards
+                    if getattr(constants, f"field_{hazard}") in layer_fields
+                ]
+                if not hazards:
+                    raise LayerScoringError("点数化に必要なリスク値がありません。")
             risk_fields = [
                 getattr(constants, f"field_{hazard}") for hazard in hazards
             ]
             missing_risk_fields = [
-                field
-                for field in risk_fields
-                if field not in mesh_score_layer.fields().names()
+                field for field in risk_fields if field not in layer_fields
             ]
             if missing_risk_fields:
                 raise LayerScoringError(
                     "再計算に必要なリスク値フィールドがありません: "
                     + ", ".join(missing_risk_fields)
                 )
-            if target != "all":
-                required_rank_fields = [
-                    f"t_{getattr(constants, f'field_{hazard}')}"
-                    for hazard in constants.hazards_ui_names
-                ]
-                missing_rank_fields = [
-                    field
-                    for field in required_rank_fields
-                    if field not in mesh_score_layer.fields().names()
-                ]
-                if missing_rank_fields:
-                    raise LayerScoringError(
-                        "選択した災害だけを再計算する前に、"
-                        "「全災害（初回・一括）」で初回点数化を実行してください。\n"
-                        "不足フィールド: " + ", ".join(missing_rank_fields)
-                    )
+            required_rank_fields = (
+                [f"t_{getattr(constants, f'field_{hazard}')}" for hazard in constants.hazards_ui_names]
+                if game_mode else self.main.pdf_exporter.selected_rank_fields()
+            )
+            available_ranks = layer_fields | {f"t_{field}" for field in risk_fields}
+            missing_rank_fields = [field for field in required_rank_fields if field not in available_ranks]
+            if missing_rank_fields:
+                raise LayerScoringError(
+                    "総合点に必要な災害の点数がありません。\n不足フィールド: "
+                    + ", ".join(missing_rank_fields)
+                )
 
             # list of added fields
+            if "HZD" in layer_fields:
+                mesh_score_layer.setCustomProperty(GAME_SCORES_STALE, True)
             rank_fields_added = self._calculate_ui_score(
                 mesh_score_layer,
                 self.main.custom_hmg_fieldname.text(),
                 hazards,
             )
 
-            try:
+            game_result = None
+            if game_mode:
                 game_result = self._calculate_game_scores(mesh_score_layer)
-            except LayerScoringError as error:
-                if target != "all":
-                    raise LayerScoringError(
-                        "選択した災害だけを再計算する前に、"
-                        "「全災害（初回・一括）」で初回点数化を実行してください。\n"
-                        f"詳細: {error}"
-                    ) from error
-                raise
+            else:
+                calculate_hazard_total(mesh_score_layer, required_rank_fields, discard_game_fields=True)
+                style_hmg_score_layer(mesh_score_layer, constants.field_hazard_score)
 
             # Rebuild display copies from the ranks saved on the score layer.
             for hazard_field in rank_fields_added:
@@ -876,12 +958,13 @@ class HMGDataClassifier:
                 message += f"{rank_field}\n"
             if len(rank_fields_added) == 0:
                 message += "なし"
-            message += (
-                "\n\nゲーム用総合得点:"
-                f"\n- 総合得点倍率: {game_result.hzd_multiplier:.3f}"
-                f"\n- 総合得点の最大: {game_result.maximum_hzd}"
-            )
-            message += "\n\n" + format_score_summary(game_result.score_summary)
+            if game_result is not None:
+                message += (
+                    "\n\nゲーム用総合得点:"
+                    f"\n- 総合得点倍率: {game_result.hzd_multiplier:.3f}"
+                    f"\n- 総合得点の最大: {game_result.maximum_hzd}"
+                )
+                message += "\n\n" + format_score_summary(game_result.score_summary)
             QMessageBox.information(None, "完了", message)
 
         except Exception as e:

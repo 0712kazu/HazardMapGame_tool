@@ -42,9 +42,26 @@ from hmg_utils import (
     add_xyz_basemap_layer,
     add_to_map,
     configure_hmg_layer_tree,
+    style_hmg_score_layer,
     remove_layer,
 )
-from output.game_data_exporter import OutputValidationError, export_game_data
+from output.game_data_exporter import (
+    OutputValidationError,
+    export_game_data,
+    export_processing_data,
+)
+from scoring.qgis_layer import GAME_SCORES_STALE, calculate_hazard_total, ordinary_scoring_layer
+
+
+_HAZARD_PAGE_FIELDS = {
+    "hmg06": constants.field_slope,
+    "hmg07": constants.field_earthquake,
+    "hmg08": constants.field_tornado,
+    "hmg09": constants.field_kozui,
+    "hmg10": constants.field_sediments,
+    "hmg12": constants.field_jisuberi,
+    "hmg13": constants.field_saigai,
+}
 
 
 class PDFExporter:
@@ -121,49 +138,66 @@ class PDFExporter:
         )
         if button_layout is None:
             return
-        self.export_data_button = QPushButton(
-            "処理データ・ゲームデータを出力", self.main
-        )
+        self.export_data_button = QPushButton("処理データを出力", self.main)
         self.export_data_button.setObjectName("pushButton_export_game_data")
         self.export_data_button.clicked.connect(self._on_export_data_clicked)
+        game_mode = self.main.hmg_data_classifier.game_mode
+        game_mode.toggled.connect(self._update_data_export_label)
+        self._update_data_export_label(game_mode.isChecked())
         button_layout.insertWidget(
             button_layout.indexOf(self.main.pushButton_export_pdf),
             self.export_data_button,
         )
         self.main.pushButton_export_pdf.setText("PDFを出力")
 
+    def _update_data_export_label(self, game_mode):
+        self.export_data_button.setText("処理データ・ゲームデータを出力" if game_mode else "処理データを出力")
+
     def _on_export_data_clicked(self):
-        layers = QgsProject.instance().mapLayersByName("mesh_score")
-        if not layers:
+        game_mode = self.main.hmg_data_classifier.game_mode.isChecked()
+        layer = self.main.mesh_score_layer_combobox.currentLayer()
+        if layer is None:
             QMessageBox.information(
-                None, "エラー", "「mesh_score」レイヤがありません。"
+                None, "エラー", "点数を計算したメッシュレイヤを選択してください。"
+            )
+            return
+        if game_mode and layer.customProperty(GAME_SCORES_STALE, False):
+            QMessageBox.information(
+                None, "エラー", "サイガイ防衛隊を選び、点数を再計算してから出力してください。"
             )
             return
         try:
-            result = export_game_data(
-                layers[0],
-                self.main.pdf_folder.filePath(),
-                self.main.pdf_map_title.text(),
-            )
+            directory = self.main.pdf_folder.filePath()
+            title = self.main.pdf_map_title.text()
+            if game_mode:
+                result = export_game_data(layer, directory, title)
+                message = (
+                    f"{result.feature_count}メッシュを出力しました。\n\n"
+                    f"処理用:\n{result.processing_gpkg_path}\n\n"
+                    f"サイガイ防衛隊用:\n{result.game_geojson_path}"
+                )
+            else:
+                path = export_processing_data(layer, directory, title, self.selected_rank_fields())
+                message = f"処理用GeoPackageを出力しました。\n{path}"
         except OutputValidationError as error:
             QMessageBox.information(None, "エラー", str(error))
             return
 
-        QMessageBox.information(
-            None,
-            "完了",
-            f"{result.feature_count}メッシュを出力しました。\n\n"
-            f"処理用:\n{result.processing_gpkg_path}\n\n"
-            f"サイガイ防衛隊用:\n{result.game_geojson_path}",
-        )
+        QMessageBox.information(None, "完了", message)
 
     def _on_total_hazard_clicked(self):
-        # check mesh_score layer
-        if QgsProject.instance().mapLayersByName("mesh_score"):
-            mesh_lyr = QgsProject.instance().mapLayersByName("mesh_score")[0]
-        else:
+        mesh_lyr = self.main.mesh_score_layer_combobox.currentLayer()
+        if mesh_lyr is None:
             error_message = "「mesh_score」レイヤが足りません。"
             QMessageBox.information(None, "エラー", error_message)
+            return
+
+        if self.main.hmg_data_classifier.game_mode.isChecked():
+            if "HZD" not in mesh_lyr.fields().names() or mesh_lyr.customProperty(GAME_SCORES_STALE, False):
+                QMessageBox.information(self.main, "現在の点数を確認", "サイガイ防衛隊用の点数を計算／再計算してください。")
+                return
+            style_hmg_score_layer(mesh_lyr, "HZD")
+            configure_hmg_layer_tree()
             return
 
         # check fields
@@ -176,11 +210,9 @@ class PDFExporter:
             return
 
         try:
-            total_score_hazard = self._total_hazard_score(mesh_lyr)
-
-            # replace mesh_score layer with calculated one
-            remove_layer("mesh_score")
-            add_to_map(total_score_hazard, "mesh_score")
+            calculate_hazard_total(mesh_lyr, self.selected_rank_fields(), discard_game_fields=True)
+            total_score_hazard = calculate_hazard_rank(mesh_lyr)
+            style_hmg_score_layer(mesh_lyr, constants.field_hazard_score)
 
             # make mesh id and score label
             label_mesh_id = self._make_label_mesh_id(total_score_hazard)
@@ -288,7 +320,7 @@ class PDFExporter:
             label_mesh_id = self._make_label_mesh_id(ranked_hazard)
 
             # label score
-            label_mesh_score = self._make_label_mesh_score(mesh_lyr, label_mesh_id)
+            label_mesh_score = self._make_label_mesh_score(ranked_hazard, label_mesh_id)
 
             # import basemaps
 
@@ -516,85 +548,34 @@ class PDFExporter:
             hillshade.setBlendMode(multiply_mode)
 
     def _total_hazard_score(self, mesh_lyr: QgsVectorLayer) -> QgsVectorLayer:
-        # calculate total hazard score
-        scored_hazard = processing.run(
-            "native:fieldcalculator",
-            {
-                "INPUT": mesh_lyr,
-                "FIELD_NAME": constants.field_hazard_score,
-                "FIELD_TYPE": 1,
-                "FIELD_LENGTH": 0,
-                "FIELD_PRECISION": 0,
-                "FORMULA": self._make_hazard_scores_formula(),
-                "OUTPUT": "TEMPORARY_OUTPUT",
-            },
-        )["OUTPUT"]
+        scored_hazard = ordinary_scoring_layer(mesh_lyr, self.selected_rank_fields())
+        return calculate_hazard_rank(scored_hazard)
 
-        # calculate rank formula
-        ranked_hazard = calculate_hazard_rank(scored_hazard)
+    def selected_rank_fields(self) -> list:
+        fields = [
+            f"t_{field}" for name, field in _HAZARD_PAGE_FIELDS.items()
+            if getattr(self.main, f"checkBox_{name}").isChecked()
+        ]
+        if self.main.checkBox_hmg11.isChecked():
+            if self.main.radioButton_hmg11_tsunami.isChecked():
+                fields.append(f"t_{constants.field_tsunami}")
+            elif self.main.radioButton_hmg11_surge.isChecked():
+                fields.append(f"t_{constants.field_surge}")
+        return fields
 
-        return ranked_hazard
-
-    def _make_hazard_scores_formula(self):
-        return ' "HZD" '
+    def restore_rank_selection(self, rank_fields):
+        for name, field in _HAZARD_PAGE_FIELDS.items():
+            getattr(self.main, f"checkBox_{name}").setChecked(f"t_{field}" in rank_fields)
+        tsunami = f"t_{constants.field_tsunami}" in rank_fields
+        surge = f"t_{constants.field_surge}" in rank_fields
+        self.main.checkBox_hmg11.setChecked(tsunami or surge)
+        self.main.radioButton_hmg11_surge.setChecked(surge)
+        self.main.radioButton_hmg11_tsunami.setChecked(not surge)
 
     def _check_hazard_fields(self, mesh_lyr: QgsVectorLayer) -> list:
         """Return hazard score fields which are missing"""
-        missing_fields = []
         mesh_lyr_fields = mesh_lyr.fields().names()
-
-        if "HZD" not in mesh_lyr_fields:
-            missing_fields.append("HZD")
-
-        if (
-            self.main.checkBox_hmg06.isChecked()
-            and f"t_{constants.field_slope}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_slope}")
-        if (
-            self.main.checkBox_hmg07.isChecked()
-            and f"t_{constants.field_earthquake}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_earthquake}")
-        if (
-            self.main.checkBox_hmg08.isChecked()
-            and f"t_{constants.field_tornado}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_tornado}")
-        if (
-            self.main.checkBox_hmg09.isChecked()
-            and f"t_{constants.field_kozui}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_kozui}")
-        if (
-            self.main.checkBox_hmg10.isChecked()
-            and f"t_{constants.field_sediments}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_sediments}")
-        if (
-            self.main.checkBox_hmg11.isChecked()
-            and self.main.radioButton_hmg11_tsunami.isChecked()
-            and f"t_{constants.field_tsunami}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_tsunami}")
-        if (
-            self.main.checkBox_hmg11.isChecked()
-            and self.main.radioButton_hmg11_surge.isChecked()
-            and f"t_{constants.field_surge}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_surge}")
-        if (
-            self.main.checkBox_hmg12.isChecked()
-            and f"t_{constants.field_jisuberi}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_jisuberi}")
-        if (
-            self.main.checkBox_hmg13.isChecked()
-            and f"t_{constants.field_saigai}" not in mesh_lyr_fields
-        ):
-            missing_fields.append(f"t_{constants.field_saigai}")
-
-        return missing_fields
+        return [field for field in self.selected_rank_fields() if field not in mesh_lyr_fields]
 
     def _make_label_mesh_id(self, mesh_lyr: QgsVectorLayer) -> QgsVectorLayer:
         label_mesh_id = processing.run(

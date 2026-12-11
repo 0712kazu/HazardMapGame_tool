@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from qgis.PyQt.QtCore import QMetaType
-from qgis.core import NULL, QgsField, QgsVectorLayer
+from qgis.core import NULL, QgsFeatureRequest, QgsField, QgsVectorLayer
 
+from constants import field_hazard_score
 from .game_scores import GameScores, calculate_game_scores
 from .score_summary import ScoreSummary, summarize_scores
 
@@ -25,6 +26,8 @@ OUTPUT_FIELDS = {
     "hzd": "HZD",
     "multiplier": "hzd_multiplier",
 }
+GAME_SCORES_STALE = "hmg/game_scores_stale"
+ORDINARY_RANK_FIELDS = "hmg/ordinary-rank-fields"
 
 
 class LayerScoringError(RuntimeError):
@@ -73,6 +76,50 @@ def _number_or_zero(value, field_name: str, feature_id: int) -> float:
         raise LayerScoringError(
             f"{field_name}に数値以外の値があります（feature id: {feature_id}）"
         ) from error
+
+
+def calculate_hazard_total(layer: QgsVectorLayer, rank_fields, *, discard_game_fields=False) -> None:
+    """Store the ordinary HMG sum using the selected disaster ranks."""
+    rank_fields = tuple(dict.fromkeys(rank_fields))
+    missing = [name for name in rank_fields if name not in layer.fields().names()]
+    if missing:
+        raise LayerScoringError("総合点に必要な災害の点数がありません: " + ", ".join(missing))
+    if layer.isEditable() or not layer.startEditing():
+        raise LayerScoringError("総合点を保存するには、対象レイヤーの編集を終了してください")
+    try:
+        if discard_game_fields:
+            game_fields = [
+                index for index, field in enumerate(layer.fields())
+                if field.name() in OUTPUT_FIELDS.values()
+            ]
+            if game_fields and not layer.deleteAttributes(game_fields):
+                raise LayerScoringError("ゲーム用フィールドを削除できませんでした")
+        if layer.fields().indexFromName(field_hazard_score) < 0:
+            if not layer.addAttribute(QgsField(field_hazard_score, _integer_field_type())):
+                raise LayerScoringError("総合点フィールドを追加できませんでした")
+            layer.updateFields()
+        index = layer.fields().indexFromName(field_hazard_score)
+        for feature in layer.getFeatures():
+            total = sum(int(_number_or_zero(feature[field], field, feature.id())) for field in rank_fields)
+            if not layer.changeAttributeValue(feature.id(), index, total):
+                raise LayerScoringError(f"総合点を更新できませんでした（feature id: {feature.id()}）")
+        if not layer.commitChanges():
+            raise LayerScoringError("総合点を保存できませんでした: " + "; ".join(layer.commitErrors()))
+    except Exception:
+        if layer.isEditable():
+            layer.rollBack()
+        raise
+    layer.setCustomProperty(ORDINARY_RANK_FIELDS, list(rank_fields))
+    if discard_game_fields:
+        layer.removeCustomProperty(GAME_SCORES_STALE)
+
+
+def ordinary_scoring_layer(source: QgsVectorLayer, rank_fields) -> QgsVectorLayer:
+    game_fields = set(OUTPUT_FIELDS.values())
+    fields = [i for i, field in enumerate(source.fields()) if field.name() not in game_fields]
+    ordinary = source.materialize(QgsFeatureRequest().setSubsetOfAttributes(fields))
+    calculate_hazard_total(ordinary, rank_fields)
+    return ordinary
 
 
 def _add_output_fields(layer: QgsVectorLayer) -> None:
@@ -206,6 +253,7 @@ def calculate_layer_scores(
             layer.rollBack()
         raise
 
+    layer.removeCustomProperty(GAME_SCORES_STALE)
     return LayerScoringResult(
         feature_count=len(features),
         hzd_multiplier=scores.hzd_multiplier,
