@@ -1,7 +1,7 @@
 """災害リスク値をゲーム用ランクへ変換する純粋計算。"""
 
 from collections import Counter
-from math import isfinite
+from math import ceil, isfinite
 from statistics import mean, pstdev
 from typing import Iterable, List, Sequence, Tuple
 
@@ -17,6 +17,19 @@ def _values(values: Iterable[float]) -> Tuple[float, ...]:
 def _validate_max_rank(max_rank: int) -> None:
     if max_rank < 1:
         raise ValueError("最大ランクは1以上にしてください")
+
+
+def combine_tsunami_and_surge_ranks(tsunami, surge, max_rank=6):
+    """両方が正のマスだけを、該当マスの最大合計から比例調整する。"""
+    _validate_max_rank(max_rank)
+    pairs = list(zip(tsunami, surge))
+    maximum = max((a + b for a, b in pairs if a > 0 and b > 0), default=0)
+    if maximum <= max_rank:
+        return [a + b for a, b in pairs]
+    return [
+        ceil((a + b) * max_rank / maximum) if a > 0 and b > 0 else a + b
+        for a, b in pairs
+    ]
 
 
 def classify_tcg_ranks(

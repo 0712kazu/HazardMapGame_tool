@@ -17,6 +17,7 @@ import constants
 from scoring.classification import (
     classify_standard_deviation_ranks,
     classify_tcg_ranks,
+    combine_tsunami_and_surge_ranks,
     ranks_to_percentages,
 )
 
@@ -160,6 +161,21 @@ def get_tcg_ranks(values: list, max_rank: int = 6) -> list:
     return classify_tcg_ranks(values, max_rank)
 
 
+def ranks_for_hazard(features, field, classify, *, max_rank=6):
+    ranks = classify([feature[field] for feature in features])
+    if field != constants.field_tsunami or not features:
+        return ranks
+    if constants.field_tokyo_surge not in features[0].fields().names():
+        return ranks
+
+    surge_values = [feature[constants.field_tokyo_surge] for feature in features]
+    order = sorted(range(len(surge_values)), key=surge_values.__getitem__)
+    surge_ranks = [0] * len(order)
+    for index, rank in zip(order, classify([surge_values[index] for index in order])):
+        surge_ranks[index] = rank
+    return combine_tsunami_and_surge_ranks(ranks, surge_ranks, max_rank)
+
+
 def calculate_tcg_score(
     mesh_score_layer: QgsVectorLayer, custom_field_name: str
 ) -> list:
@@ -172,15 +188,11 @@ def calculate_tcg_score(
         else:
             target_field = getattr(constants, f"field_{hazard}")
 
-        if target_field in mesh_score_layer.fields().names():
-            field_values = [
-                feature[target_field] for feature in mesh_score_layer.getFeatures()
-            ]
-            y_values = sorted(field_values)
-        else:
+        if target_field not in mesh_score_layer.fields().names():
             continue
-        # get ranks from values
-        tcg_ranks = get_tcg_ranks(y_values)
+        request = QgsFeatureRequest().addOrderBy(target_field, ascending=True)
+        features = list(mesh_score_layer.getFeatures(request))
+        tcg_ranks = ranks_for_hazard(features, target_field, get_tcg_ranks)
         tcg_rank_field = f"t_{target_field}"
 
         # add tcg rank field if not exists
@@ -194,13 +206,10 @@ def calculate_tcg_score(
         # input y_values to be in ascending order :[0,10,255,3598,3699,8555]
         # ranks are calculated from cumulative risk share
         # Sort the features based on hazard score ascending order
-        request = QgsFeatureRequest().addOrderBy(target_field, ascending=True)
-        features = mesh_score_layer.getFeatures(request)
-
         # Update the tcg rank field based on the sorting order
-        for index, feature in enumerate(features):
-            feature.setAttribute(tcg_rank_field, tcg_ranks[index])
-            mesh_score_layer.updateFeature(feature)
+        rank_index = mesh_score_layer.fields().indexFromName(tcg_rank_field)
+        for feature, rank in zip(features, tcg_ranks):
+            mesh_score_layer.changeAttributeValue(feature.id(), rank_index, rank)
 
         # Stop editing and save changes
         mesh_score_layer.commitChanges()

@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from qgis.PyQt.QtCore import QMetaType
 from qgis.core import (
@@ -6,12 +7,19 @@ from qgis.core import (
     QgsField,
     QgsGeometry,
     QgsPointXY,
+    QgsProject,
+    QgsRectangle,
+    QgsVectorFileWriter,
     QgsVectorLayer,
     QgsWkbTypes,
 )
+from qgis.gui import QgsMessageBar
 
+from converter.mesh_score_classifier import calculate_tcg_score
+from converter.seamless2hmg import seamless2hmg_tokyo_surge, seamless2hmg_tsunami, tokyo_bay_surge_source
 from output.game_data_exporter import GAME_FIELDS, export_game_data, export_processing_data
 from scoring.qgis_layer import OUTPUT_FIELDS, calculate_hazard_total, calculate_layer_scores
+from ui.hmg_data_classifier import HMGDataClassifier
 
 
 def _square(x):
@@ -102,6 +110,7 @@ def test_scoring_recalculation_and_game_export_are_consistent(tmp_path):
     assert QgsWkbTypes.isMultiType(game_layer.wkbType())
     assert game_layer.crs().authid() == "EPSG:4326"
 
+
 def test_ordinary_export_preserves_hazard_total_without_game_fields(tmp_path):
     layer = _scoring_layer()
     calculate_layer_scores(layer, hzd_multiplier=2)
@@ -115,3 +124,75 @@ def test_ordinary_export_preserves_hazard_total_without_game_fields(tmp_path):
     assert [row["hazard"] for row in layer.getFeatures()] == [0, 1, 3, 6]
     assert "HZD" in layer.fields().names()
     assert not list(tmp_path.glob("*.geojson"))
+
+
+def test_tokyo_surge_only_adjusts_mixed_meshes_and_a40_matches_t_tsunami(tmp_path):
+    west, south = 15_571_000, 4_250_000
+
+    def polygons(fields, rows):
+        uri = "Polygon?crs=EPSG:3857" + "".join(f"&field={field}" for field in fields)
+        layer = QgsVectorLayer(uri, "test_coastal", "memory")
+        features = []
+        for rect, attributes in rows:
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(*rect)))
+            feature.setAttributes(attributes)
+            features.append(feature)
+        assert layer.dataProvider().addFeatures(features)[0]
+        layer.updateExtents()
+        return layer
+
+    def history(name, fields, rows):
+        path = str(tmp_path / f"{name}.gpkg")
+        options = QgsVectorFileWriter.SaveVectorOptions()
+        options.driverName = "GPKG"
+        result = QgsVectorFileWriter.writeAsVectorFormatV3(
+            polygons(fields, rows), path, QgsProject.instance().transformContext(), options,
+        )
+        assert result[0] == QgsVectorFileWriter.NoError
+        return QgsVectorLayer(path, name, "ogr")
+
+    def strips(values, bottom, code, depth):
+        return [
+            ((west + i * 100, south + bottom, west + i * 100 + value * 10, south + bottom + 40), [code, depth])
+            for i, value in enumerate(values) if value
+        ]
+
+    frame = polygons([], [((west, south, west + 700, south + 100), [])])
+    meshes = polygons(["id:integer", "land_rate:double", "flood:double", "sediment:double", "slope:double"], [
+        ((west + i * 100, south, west + (i + 1) * 100, south + 100), [i + 1, 1, 0, 0, 0])
+        for i in range(7)
+    ])
+    # Scoring accepts Tokyo surge and both Chiba and Kanagawa tsunami.
+    surge = history("surge", ["A49_002:string", "A49_003:string"],
+                    strips([0, 3, 6, 7, 9, 1, 0], 50, "13", "1m以上3m未満")
+                    + strips([0, 0, 0, 0, 0, 0, 9], 50, "14", "1m以上3m未満"))
+    tsunami = history("tsunami", ["A40_002:string", "A40_003:string"],
+                      strips([1, 3, 6, 0, 0, 0, 0], 0, "12", "1m以上 ～ 3m未満")
+                      + strips([0, 0, 0, 7, 9, 0, 0], 0, "14", "1m以上 ～ 3m未満")
+                      + strips([0, 0, 0, 0, 0, 0, 9], 0, "13", "1m以上 ～ 3m未満"))
+
+    bar = QgsMessageBar()
+    iface = SimpleNamespace(messageBar=lambda: bar)
+    tokyo = tokyo_bay_surge_source(surge, frame)
+    assert tokyo is not None
+    project = QgsProject.instance()
+    existing_ids = set(project.mapLayers())
+    try:
+        meshes = seamless2hmg_tokyo_surge(tokyo, meshes, frame, iface)
+        meshes = seamless2hmg_tsunami(tsunami, meshes, frame, iface, use_tokyo_surge=True)
+        calculate_tcg_score(meshes, "")
+        expected = {1: 1, 2: 3, 3: 4, 4: 5, 5: 6, 6: 1, 7: 0}
+        assert {row["id"]: row["t_tsunami"] for row in meshes.getFeatures()} == expected
+        classifier = HMGDataClassifier.__new__(HMGDataClassifier)
+        classifier.main = SimpleNamespace(
+            radiobutton_stdev_tsunami=SimpleNamespace(isChecked=lambda: False),
+            radiobutton_tcg_tsunami=SimpleNamespace(isChecked=lambda: True),
+            classif_nbmax_tsunami=SimpleNamespace(value=lambda: 6),
+        )
+        assert classifier._calculate_ui_score(meshes, "", ["tsunami"]) == ["t_tsunami"]
+        assert {row["id"]: row["t_tsunami"] for row in meshes.getFeatures()} == expected
+        calculate_layer_scores(meshes, hzd_multiplier=1)
+        assert {row["id"]: row["A40"] for row in meshes.getFeatures()} == expected
+    finally:
+        project.removeMapLayers(list(set(project.mapLayers()) - existing_ids))

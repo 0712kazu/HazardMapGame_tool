@@ -3,6 +3,7 @@ import unittest
 from scoring.classification import (
     classify_standard_deviation_ranks,
     classify_tcg_ranks,
+    combine_tsunami_and_surge_ranks,
     ranks_to_percentages,
 )
 
@@ -10,6 +11,14 @@ from scoring.classification import (
 class TestClassification(unittest.TestCase):
     def test_tcg_keeps_zero_at_zero(self):
         self.assertEqual(classify_tcg_ranks([0, 0, 0]), [0, 0, 0])
+
+    def test_only_mixed_coastal_scores_are_scaled_and_rounded_up(self):
+        self.assertEqual(
+            combine_tsunami_and_surge_ranks([0, 4, 0, 4, 5], [0, 0, 3, 4, 5]),
+            [0, 4, 3, 5, 6],
+        )
+        self.assertEqual(combine_tsunami_and_surge_ranks([1, 2], [2, 3]), [3, 5])
+        self.assertEqual(combine_tsunami_and_surge_ranks([4, 3], [0, 3], max_rank=4), [4, 4])
 
     def test_tcg_default_preserves_current_six_rank_result(self):
         ranks = classify_tcg_ranks([0, 10, 255, 3598, 3699, 8555])

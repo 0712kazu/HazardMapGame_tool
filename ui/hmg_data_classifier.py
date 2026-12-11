@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 import sqlite3
 
@@ -31,6 +32,7 @@ from converter.mesh_score_classifier import (
     get_color_from_range,
     classify_values_stdev,
     classify_values_tcg,
+    ranks_for_hazard,
 )
 
 import constants
@@ -744,8 +746,11 @@ class HMGDataClassifier:
         """display only input layer {prefix}_{hazard_name},
         turn off other prefix 'prefix_○○' ones"""
         layer_tree = QgsProject.instance().layerTreeRoot()
+        names = {f"{prefix}_{hazard_name}"}
+        if prefix == "seamless" and hazard_name == constants.field_tsunami:
+            names.add(f"seamless_{constants.field_tokyo_surge}")
         for layer in QgsProject.instance().mapLayers().values():
-            if layer.name() == f"{prefix}_{hazard_name}":
+            if layer.name() in names:
                 layer_tree.findLayer(layer.id()).setItemVisibilityChecked(True)
             elif prefix in layer.name():
                 layer_tree.findLayer(layer.id()).setItemVisibilityChecked(False)
@@ -991,12 +996,7 @@ class HMGDataClassifier:
             else:
                 target_field = getattr(constants, f"field_{hazard}")
 
-            if target_field in mesh_score_layer.fields().names():
-                field_values = [
-                    feature[target_field] for feature in mesh_score_layer.getFeatures()
-                ]
-                y_values = sorted(field_values)
-            else:
+            if target_field not in mesh_score_layer.fields().names():
                 continue
             # get ranks from values
             rank_field = f"t_{target_field}"
@@ -1005,14 +1005,15 @@ class HMGDataClassifier:
             tcg_button = getattr(self.main, f"radiobutton_tcg_{hazard}")
             nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
             if stdev_button.isChecked():
-                ranks = classify_standard_deviation_ranks(
-                    y_values, nbmax_box.value()
-                )
+                classify = partial(classify_standard_deviation_ranks, max_rank=nbmax_box.value())
             elif tcg_button.isChecked():
-                ranks = classify_tcg_ranks(y_values, nbmax_box.value())
+                classify = partial(classify_tcg_ranks, max_rank=nbmax_box.value())
             else:
                 # get ranks for standard deviation or custom method as defined in UI
-                ranks = self._get_ui_ranks(y_values, hazard)
+                classify = partial(self._get_ui_ranks, hazard=hazard)
+            request = QgsFeatureRequest().addOrderBy(target_field, ascending=True)
+            features = list(mesh_score_layer.getFeatures(request))
+            ranks = ranks_for_hazard(features, target_field, classify, max_rank=nbmax_box.value())
 
             # add tcg rank field if not exists
             if rank_field not in mesh_score_layer.fields().names():
@@ -1025,13 +1026,10 @@ class HMGDataClassifier:
             # input y_values to be in ascending order :[0,10,255,3598,3699,8555]
             # associated tcg_ranks : [0,1,2,4,4,6]
             # Sort the features based on hazard score ascending order
-            request = QgsFeatureRequest().addOrderBy(target_field, ascending=True)
-            features = mesh_score_layer.getFeatures(request)
-
             # Update the tcg rank field based on the sorting order
-            for index, feature in enumerate(features):
-                feature.setAttribute(rank_field, ranks[index])
-                mesh_score_layer.updateFeature(feature)
+            rank_index = mesh_score_layer.fields().indexFromName(rank_field)
+            for feature, rank in zip(features, ranks):
+                mesh_score_layer.changeAttributeValue(feature.id(), rank_index, rank)
 
             # Stop editing and save changes
             mesh_score_layer.commitChanges()

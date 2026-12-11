@@ -1,3 +1,4 @@
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ from qgis.core import (
     QgsGeometry,
     QgsRectangle,
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsFeatureRequest,
     QgsProcessingFeatureSourceDefinition,
     QgsProcessingFeedback,
@@ -39,6 +41,9 @@ from converter.inundation_categories import (
     validate_categories,
 )
 from hmg_utils import add_to_map, remove_layer
+
+
+_TOKYO_BAY_CACHE_VARIANT = "|tokyo_bay_v2"
 
 
 def _validate_layer_categories(layer, hazard_name, field_name, allowed_values):
@@ -496,29 +501,109 @@ def _standardize_flood_depth(fixed, feedback):
         project.removeMapLayer(fixed.id())
 
 
-def _standardize_tsunami_depth(layer, feedback):
+def _tokyo_bay_extent(crs):
+    # Exclude Tokyo's islands; prefecture attributes identify the Tokyo side.
+    geographic = QgsRectangle(139.0, 35.3, 140.0, 36.2)
+    transform = QgsCoordinateTransform(
+        QgsCoordinateReferenceSystem("EPSG:4326"), crs, QgsProject.instance(),
+    )
+    return transform.transformBoundingBox(geographic)
+
+
+def tokyo_bay_intersects(waku):
+    return _tokyo_bay_extent(waku.crs()).intersects(waku.extent())
+
+
+def tokyo_bay_surge_source(surge, waku):
+    transform = QgsCoordinateTransform(waku.crs(), surge.crs(), QgsProject.instance())
+    bounds = _tokyo_bay_extent(surge.crs()).intersect(transform.transformBoundingBox(waku.extent()))
+    if bounds.isEmpty():
+        return None
+    code_column = surge.fields().lookupField("A49_002")
+    if code_column < 0:
+        raise ValueError("高潮の都道府県コード「A49_002」が見つかりません。")
+    selected = QgsVectorLayer(surge.source(), "東京湾の高潮", surge.providerType())
+    code_field = surge.fields().at(code_column).name()
+    tokyo = f'"{code_field}" = \'13\''
+    if surge.subsetString():
+        tokyo = f"({surge.subsetString()}) AND ({tokyo})"
+    if not selected.setSubsetString(tokyo):
+        raise ValueError("東京都の高潮データを抽出できませんでした。")
+    request = QgsFeatureRequest().setFilterRect(bounds).setFlags(QgsFeatureRequest.ExactIntersect).setLimit(1)
+    return selected if next(selected.getFeatures(request), None) is not None else None
+
+
+def _standardize_tsunami_depth(layer, feedback, *, use_tokyo_surge=False):
     field = layer.fields().lookupField("A40_003")
     if field == -1:
         raise ValueError("津波の浸水区分フィールド「A40_003」が見つかりません。")
-    records = [(feature, feature[field]) for feature in layer.getFeatures()]
+    if use_tokyo_surge and _tokyo_bay_extent(layer.crs()).intersects(layer.extent()):
+        records = _tokyo_bay_records(layer, field, "A40_002", keep_tokyo=False)
+    else:
+        records = [(feature.geometry(), feature[field]) for feature in layer.getFeatures()]
     depths = tsunami_category_depths(None if label == NULL else label for _, label in records)
+    return _make_depth_layer(layer, records, depths)
+
+
+def _standardize_tokyo_surge_depth(layer, feedback):
+    field = layer.fields().lookupField("A49_003")
+    if field == -1:
+        raise ValueError("高潮の浸水区分フィールド「A49_003」が見つかりません。")
+    records = _tokyo_bay_records(layer, field, "A49_002", keep_tokyo=True)
+    labels = [label for _, label in records if label != NULL]
+    validate_categories("高潮", "A49_003", labels, STORM_SURGE_DEPTHS)
+    depths = {label: 0 if str(label).strip() in {"0", "0.0"} else STORM_SURGE_DEPTHS[label] for label in labels}
+    return _make_depth_layer(layer, records, depths)
+
+
+def _tokyo_bay_records(layer, depth_field, code_field, *, keep_tokyo):
+    prefecture = layer.fields().lookupField(code_field)
+    if prefecture < 0:
+        raise ValueError(f"都道府県コード「{code_field}」が見つかりません。")
+    extent = _tokyo_bay_extent(layer.crs())
+    frame = QgsGeometry.fromRect(extent)
+    records = []
+    for feature in layer.getFeatures():
+        geometry = feature.geometry()
+        bounds = geometry.boundingBox()
+        code = str(feature[prefecture]).strip()
+        in_bay = extent.intersects(bounds)
+        if keep_tokyo:
+            if code != "13" or not in_bay:
+                continue
+            if not extent.contains(bounds):
+                geometry = geometry.intersection(frame)
+        elif in_bay and code not in {"12", "14"}:
+            if extent.contains(bounds):
+                continue
+            geometry = geometry.difference(frame)
+        if geometry.lastError():
+            raise ValueError(f"東京湾の浸水範囲を切り分けられませんでした: {geometry.lastError()}")
+        if not geometry.isEmpty():
+            records.append((geometry, feature[depth_field]))
+    return records
+
+
+def _make_depth_layer(layer, records, depths):
     standard = QgsVectorLayer(
         "MultiPolygon?field=depth:double",
-        "tsunami_depth", "memory",
+        "inundation_depth", "memory",
     )
     standard.setCrs(layer.crs())
     features = []
-    for record, category in records:
+    for geometry, category in records:
         if category == NULL:
             continue
         feature = QgsFeature(standard.fields())
-        geometry = record.geometry()
+        geometry.convertGeometryCollectionToSubclass(QgsWkbTypes.PolygonGeometry)
         geometry.convertToMultiType()
+        if geometry.isEmpty():
+            continue
         feature.setGeometry(geometry)
         feature.setAttributes([depths[category]])
         features.append(feature)
     if features and not standard.dataProvider().addFeatures(features)[0]:
-        raise ValueError("津波の浸水深レイヤーを作成できませんでした。")
+        raise ValueError("浸水深レイヤーを作成できませんでした。")
     standard.updateExtents()
     return standard
 
@@ -553,8 +638,8 @@ def _build_area_tile(history, extent, standardize, feedback):
     return flood_area.volume_cells(depths, extent), depths
 
 
-def _area_cache_directory(history, field):
-    source_key = sha256(history.source().encode()).hexdigest()
+def _area_cache_directory(history, field, variant=""):
+    source_key = sha256((history.source() + variant).encode()).hexdigest()
     profile = Path(QgsApplication.qgisSettingsDirPath())
     return profile / "hmg" / f"{field}_area" / source_key
 
@@ -570,6 +655,10 @@ def prepare_imported_inundation_tiles(path, field, progress):
         raise ValueError(f"浸水履歴を開けません: {path}")
     standardize = _standardize_flood_depth if field == constants.field_kozui else _standardize_tsunami_depth
     cache_dir = _area_cache_directory(history, field)
+    coastal_cache = (
+        _area_cache_directory(history, field, _TOKYO_BAY_CACHE_VARIANT)
+        if field == constants.field_tsunami else None
+    )
     pending = []
     for col, row, generation in updates:
         marker = cache_dir / f"{col}_{row}" / "import-generation"
@@ -584,6 +673,13 @@ def prepare_imported_inundation_tiles(path, field, progress):
         extent = flood_area.tile_extent(col, row)
         try:
             _prepare_area_tile(history, marker.parent, extent, revision, standardize, feedback)
+            if coastal_cache is not None:
+                coastal_tile = coastal_cache / marker.parent.name
+                if coastal_tile.is_dir():
+                    _prepare_area_tile(
+                        history, coastal_tile, extent, revision,
+                        partial(_standardize_tsunami_depth, use_tokyo_surge=True), feedback,
+                    )
             with TemporaryDirectory(dir=marker.parent) as temporary:
                 staged = Path(temporary) / marker.name
                 staged.write_text(generation, encoding="ascii")
@@ -634,7 +730,7 @@ def _area_display(tile_depths, waku_lyr, field, feedback):
 
 def _area_weighted_hazard(
     history, waku_lyr, mesh_lyr, qgis_iface, *, field, hazard, standardize,
-    scale=1.0, display_depth_field="depth",
+    scale=1.0, display_depth_field="depth", cache_variant="",
 ):
     message_bar = qgis_iface.messageBar()
     message_bar.clearWidgets()
@@ -648,7 +744,7 @@ def _area_weighted_hazard(
         extent.combineExtentWith(mesh_lyr.extent())
         revision = flood_area.history_revision(history)
         feedback = QgsProcessingFeedback()
-        cache_dir = _area_cache_directory(history, field)
+        cache_dir = _area_cache_directory(history, field, cache_variant)
         tiles = list(flood_area.tiles_for_extent(extent))
         progress_bar.setRange(0, len(tiles))
         tile_cells, tile_depths = [], []
@@ -767,12 +863,25 @@ def seamless2hmg_tsunami(
     mesh_lyr: QgsVectorLayer,
     waku_lyr: QgsVectorLayer,
     qgis_iface: QgisInterface,
+    *, use_tokyo_surge: bool = False,
 ) -> QgsVectorLayer:
     return _area_weighted_hazard(
         tsunami_lyr, waku_lyr, mesh_lyr, qgis_iface,
-        field=constants.field_tsunami, hazard="津波", standardize=_standardize_tsunami_depth,
+        field=constants.field_tsunami, hazard="津波",
+        standardize=partial(_standardize_tsunami_depth, use_tokyo_surge=use_tokyo_surge),
         scale=flood_area.CELL_AREA,
         display_depth_field="h_tsunami",
+        cache_variant=_TOKYO_BAY_CACHE_VARIANT if use_tokyo_surge else "",
+    )
+
+
+def seamless2hmg_tokyo_surge(surge, mesh, waku, qgis_iface):
+    return _area_weighted_hazard(
+        surge, waku, mesh, qgis_iface,
+        field=constants.field_tokyo_surge, hazard="東京湾の高潮",
+        standardize=_standardize_tokyo_surge_depth,
+        scale=flood_area.CELL_AREA, display_depth_field="h_tokyo_surge",
+        cache_variant=_TOKYO_BAY_CACHE_VARIANT,
     )
 
 

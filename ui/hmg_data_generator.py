@@ -25,6 +25,9 @@ from converter.seamless2hmg import (
     seamless2hmg_sediments,
     seamless2hmg_tsunami,
     seamless2hmg_surge,
+    seamless2hmg_tokyo_surge,
+    tokyo_bay_intersects,
+    tokyo_bay_surge_source,
     seamless2hmg_earthquake,
     seamless2hmg_slope,
     seamless2hmg_landuse,
@@ -643,20 +646,39 @@ class HMGDataGenerator:
                     mesh_lyr = seamless2hmg_sediments(sediments_lyr, mesh_lyr, waku_lyr)
                     hmg_processed.append(constants.field_sediments)
 
+            # 東京湾の補完用高潮は、都内の公表データだけを読み込む。
+            surge_path = os.path.join(
+                self.main.FileWidgetSeamlessDir.filePath(), constants.SEAMLESS_FILE_SURGE,
+            )
+            surge_lyr = QgsVectorLayer(surge_path, "surge_merged", "ogr") if os.path.exists(surge_path) else None
+            use_tokyo_bay_sources = tokyo_bay_intersects(waku_lyr)
+            tokyo_surge = (
+                tokyo_bay_surge_source(surge_lyr, waku_lyr)
+                if use_tokyo_bay_sources and surge_lyr and surge_lyr.isValid() else None
+            )
+            if tokyo_surge is not None:
+                mesh_lyr = seamless2hmg_tokyo_surge(tokyo_surge, mesh_lyr, waku_lyr, iface)
+            else:
+                remove_layer(f"seamless_{constants.field_tokyo_surge}")
+
             # 津波
             tsunami_path = os.path.join(
                 self.main.FileWidgetSeamlessDir.filePath(),
                 constants.SEAMLESS_FILE_TSUNAMI,
             )
-            if os.path.exists(tsunami_path):
-                tsunami_lyr = QgsVectorLayer(
-                    tsunami_path,
-                    "tsunami_merged",
-                    "ogr",
+            tsunami_lyr = QgsVectorLayer(tsunami_path, "tsunami_merged", "ogr") if os.path.exists(tsunami_path) else None
+            if tsunami_lyr and tsunami_lyr.isValid():
+                mesh_lyr = seamless2hmg_tsunami(
+                    tsunami_lyr, mesh_lyr, waku_lyr, iface, use_tokyo_surge=use_tokyo_bay_sources,
                 )
-                if tsunami_lyr:
-                    mesh_lyr = seamless2hmg_tsunami(tsunami_lyr, mesh_lyr, waku_lyr, iface)
-                    hmg_processed.append(constants.field_tsunami)
+                hmg_processed.append(constants.field_tsunami)
+            elif tokyo_surge is not None:
+                remove_layer(f"seamless_{constants.field_tsunami}")
+                mesh_lyr = processing.run("native:fieldcalculator", {
+                    "INPUT": mesh_lyr, "FIELD_NAME": constants.field_tsunami, "FIELD_TYPE": 0,
+                    "FORMULA": "0", "OUTPUT": "TEMPORARY_OUTPUT",
+                })["OUTPUT"]
+                hmg_processed.append(constants.field_tsunami)
 
             # 地すべり
             jisuberi_path = os.path.join(
@@ -689,19 +711,9 @@ class HMGDataGenerator:
                     hmg_processed.append(constants.field_saigai)
 
             # 高潮
-            surge_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_SURGE,
-            )
-            if os.path.exists(surge_path):
-                surge_lyr = QgsVectorLayer(
-                    surge_path,
-                    "surge_merged",
-                    "ogr",
-                )
-                if surge_lyr:
-                    mesh_lyr = seamless2hmg_surge(surge_lyr, mesh_lyr, waku_lyr)
-                    hmg_processed.append(constants.field_surge)
+            if surge_lyr and surge_lyr.isValid():
+                mesh_lyr = seamless2hmg_surge(surge_lyr, mesh_lyr, waku_lyr)
+                hmg_processed.append(constants.field_surge)
 
             # 地震
             earthquake_path = os.path.join(
@@ -769,7 +781,7 @@ class HMGDataGenerator:
             if os.path.exists(sediments_path):
                 self.main.radiobutton_tcg_sediments.setChecked(True)
                 hmgclassif.set_percentages_tcg(self, "sediments")
-            if os.path.exists(tsunami_path):
+            if constants.field_tsunami in hmg_processed:
                 self.main.radiobutton_tcg_tsunami.setChecked(True)
                 hmgclassif.set_percentages_tcg(self, "tsunami")
             if os.path.exists(slope_path):

@@ -557,28 +557,26 @@ def set_hmg11_tsunami(
     # label_score
     label_pt_mesh(label_mesh_score, f'"t_{target_field}"', "red")
 
-    # symbolyze seamless tsunami or surge opacity 0.5
-    if QgsProject.instance().mapLayersByName(f"seamless_{target_field}"):
-        seamless_lyr = QgsProject.instance().mapLayersByName(
-            f"seamless_{target_field}"
-        )[0]
+    # Include the substitute data in the tsunami map even when no A40 layer exists.
+    fields = [target_field]
+    if target_field == constants.field_tsunami:
+        fields.append(constants.field_tokyo_surge)
+    visible = []
+    for field in fields:
+        name = f"seamless_{field}"
+        layers = QgsProject.instance().mapLayersByName(name)
+        if not layers:
+            continue
+        seamless_lyr = layers[0]
         _symbolize_fill_layer_graduated(
-            seamless_lyr, f"h_{target_field}", 10, "#bcaed5", "#3f007d"
+            seamless_lyr, f"h_{field}", 10, "#bcaed5", "#3f007d"
         )
         seamless_lyr.setOpacity(0.5)
         seamless_lyr.setBlendMode(QPainter.CompositionMode_Multiply)
-    else:
+        visible.append(name)
+    if not visible:
         miss_lyr.append(f"seamless_{target_field}")
-
-    _display_only_layers(
-        [
-            "mesh_score",
-            "basemap_standard",
-            f"seamless_{target_field}",
-            "label_id",
-            "label_score",
-        ]
-    )
+    _display_only_layers(["mesh_score", "basemap_standard", "label_id", "label_score", *visible])
 
     gsi_std_lyr.setOpacity(0.5)
     return miss_lyr
