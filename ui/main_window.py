@@ -37,6 +37,8 @@ class MainWindow(QDialog):
                 label.hide()
         for group in self.findChildren(QGroupBox, "groupBox_custom"):
             group.hide()
+        self.scrollAreaWidgetContents.layout().removeWidget(self.groupBox_score_custom)
+        self.groupBox_score_custom.hide()
 
         score_tab_index = self.tabWidget.indexOf(self.tab_3_hmg_data_generator)
         self.tabWidget.setTabText(score_tab_index, "リスク計算・点数調整")

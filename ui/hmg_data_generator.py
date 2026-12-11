@@ -39,10 +39,6 @@ from converter.mesh_maker import (
     set_mesh_id,
 )
 
-from converter.mesh_score_classifier import calculate_tcg_score
-
-from ui.hmg_data_classifier import HMGDataClassifier as hmgclassif
-
 from hmg_utils import set_map_canvas_to_webmercator
 from maptool import POIMapTool
 
@@ -753,8 +749,10 @@ class HMGDataGenerator:
                 QMessageBox.information(None, "完了", message)
                 return
 
-            # Calculate TCG score
-            calculate_tcg_score(mesh_lyr, self.main.custom_hmg_fieldname.text())
+            # Honor the classification settings already selected in the score tab.
+            self.main.hmg_data_classifier._calculate_ui_score(
+                mesh_lyr, self.main.custom_hmg_fieldname.text(),
+            )
 
             # Replace the previous board's display copies.
             project.removeMapLayers(previous_risk + [
@@ -773,20 +771,6 @@ class HMGDataGenerator:
 
             # set for HMG classifier
             self.main.mesh_score_layer_combobox.setLayer(mesh_lyr)
-
-            # Set to TCG method for processed hazards
-            if os.path.exists(kouzui_path):
-                self.main.radiobutton_tcg_kozui.setChecked(True)
-                hmgclassif.set_percentages_tcg(self, "kozui")
-            if os.path.exists(sediments_path):
-                self.main.radiobutton_tcg_sediments.setChecked(True)
-                hmgclassif.set_percentages_tcg(self, "sediments")
-            if constants.field_tsunami in hmg_processed:
-                self.main.radiobutton_tcg_tsunami.setChecked(True)
-                hmgclassif.set_percentages_tcg(self, "tsunami")
-            if os.path.exists(slope_path):
-                self.main.radiobutton_tcg_slope.setChecked(True)
-                hmgclassif.set_percentages_tcg(self, "slope")
 
             ensure_hmg_basemaps()
             configure_hmg_layer_tree()

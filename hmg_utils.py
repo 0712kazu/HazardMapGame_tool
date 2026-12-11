@@ -8,12 +8,14 @@ from osgeo import ogr
 
 from qgis.core import (
     QgsProject,
+    QgsCategorizedSymbolRenderer,
     QgsLayerTreeGroup,
     QgsVectorLayer,
     QgsCoordinateReferenceSystem,
     QgsRasterLayer,
     QgsFeatureRequest,
     QgsFillSymbol,
+    QgsRendererCategory,
     QgsSingleSymbolRenderer,
     QgsPalLayerSettings,
     QgsTextBufferSettings,
@@ -24,6 +26,7 @@ from qgis.PyQt.QtGui import QColor, QPainter
 from qgis.utils import iface
 
 from constants import HILLSHADE_OPACITY, RELIEF_OPACITY
+from converter.mesh_score_classifier import get_color_from_range
 
 
 def unpack_zips_from_dir(target_dir: str, extracted_dir: str):
@@ -193,6 +196,8 @@ _GROUPS = ("総合点・盤面", "災害別点数", "リスク値・土地利用
 
 def _hmg_layer_info(layer):
     name = layer.name()
+    if name == "mesh_score_preview":
+        return _GROUPS[1], layer.customProperty("hmg/preview-label", "点数プレビュー"), 0
     if name == "mesh_score":
         label = "総合点" if layer.customProperty("hmg/score-field", "") else "点数付きメッシュ"
         return _GROUPS[0], label, 0
@@ -254,6 +259,21 @@ def hmg_hazard_view(score, field):
     view = score.materialize(QgsFeatureRequest())
     style_hmg_score_layer(view, f"t_{field}" if f"t_{field}" in score.fields().names() else None)
     return view
+
+
+def style_hmg_rank_layer(layer, field, max_rank):
+    style_hmg_score_layer(layer, field)
+    categories = []
+    for rank in range(max_rank + 1):
+        properties = {"outline_color": "#334155", "outline_width": "0.24"}
+        if rank == 0:
+            properties["style"] = "no"
+        else:
+            properties["color"] = get_color_from_range(rank, max_rank)
+        symbol = QgsFillSymbol.createSimple(properties)
+        categories.append(QgsRendererCategory(rank, symbol, f"{rank}点"))
+    layer.setRenderer(QgsCategorizedSymbolRenderer(field, categories))
+    layer.triggerRepaint()
 
 
 def configure_hmg_layer_tree():

@@ -1,8 +1,9 @@
+from collections import Counter
 from functools import partial
 from pathlib import Path
 import sqlite3
 
-from qgis.PyQt.QtCore import QVariant
+from qgis.PyQt.QtCore import QTimer, QVariant
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QCheckBox,
@@ -27,18 +28,14 @@ from qgis.core import (
 
 from qgis.utils import iface
 from converter.mesh_score_classifier import (
-    graduate_layer,
-    get_mesh_value_from_percentage,
     get_color_from_range,
-    classify_values_stdev,
-    classify_values_tcg,
     ranks_for_hazard,
 )
 
 import constants
 from hmg_utils import (
     add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
-    hmg_hazard_view, is_hmg_layer, style_hmg_score_layer,
+    hmg_hazard_view, is_hmg_layer, style_hmg_rank_layer, style_hmg_score_layer,
 )
 from modules import pyqtgraph as pg
 from output.map_package import read_map_package, save_map_package
@@ -61,6 +58,9 @@ from scoring.classification import (
 class HMGDataClassifier:
     def __init__(self, main: QDialog):
         self.plot_widget = None
+        self.preview_hazard = None
+        self.preview_layer_id = None
+        self.preview_source_id = None
         self.main = main
         self.canvas = iface.mapCanvas()
 
@@ -84,48 +84,23 @@ class HMGDataClassifier:
         self._hide_unused_hazard_controls()
         self._add_game_score_controls()
 
-        # stdev calculation flag to make calculate only once
-        self.stdev_calculating = False
-
-        # Custom method Sum surfaces as Default
-        self.main.btn_custom_calc_sumsurf.setChecked(True)
-
+        self.main.finished.connect(self._close_score_preview)
+        self.main.mesh_score_layer_combobox.layerChanged.connect(self._schedule_preview_close)
         for hazard in constants.hazards_ui_names:
-            # Connect graphs
             show_graph_button = getattr(self.main, f"classif_showgraph_{hazard}")
-            show_graph_function = getattr(self, f"on_show_chart_clicked_{hazard}")
-            show_graph_button.clicked.connect(show_graph_function)
+            show_graph_button.setText("点数プレビュー")
+            show_graph_button.clicked.connect(partial(self._show_score_preview, hazard))
+            getattr(self.main, f"label_classif_max_{hazard}").setText("最大ランク")
 
-            # ゲームの既定値は6ランク。1〜10の範囲で変更可能。
-            on_number_changed_function = getattr(self, f"on_number_changed_{hazard}")
-            nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-            nbmax_box.setRange(1, 10)
-            nbmax_box.setValue(6)
-            nbmax_box.valueChanged.connect(on_number_changed_function)
+            rank_limit = getattr(self.main, f"classif_nbmax_{hazard}")
+            rank_limit.setRange(1, 10)
+            rank_limit.setValue(6)
+            rank_limit.valueChanged.connect(partial(self._refresh_open_preview, hazard))
 
-            # default percentages: 10 classes by 10%
-            for n in range(0, 11):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-                percentage_box.setRange(0, 100)
-                percentage_box.setValue(n * 10)
-                percentage_box.valueChanged.connect(on_number_changed_function)
-
-            # set classifications methods
-            # standard deviation
-            stdev_button = getattr(self.main, f"radiobutton_stdev_{hazard}")
-            stdev_function = getattr(self, f"classify_stdev_{hazard}")
-            stdev_button.clicked.connect(stdev_function)
-
-            # tcg classifier
-            tcg_button = getattr(self.main, f"radiobutton_tcg_{hazard}")
-            tcg_function = getattr(self, f"classify_tcg_{hazard}")
-            tcg_button.clicked.connect(tcg_function)
-            tcg_button.setChecked(True)
-
-            # custom button
-            custom_button = getattr(self.main, f"radiobutton_custom_{hazard}")
-            custom_button.clicked.connect(on_number_changed_function)
-            custom_button.hide()
+            for method in ("stdev", "tcg"):
+                button = getattr(self.main, f"radiobutton_{method}_{hazard}")
+                button.clicked.connect(partial(self._refresh_open_preview, hazard))
+            getattr(self.main, f"radiobutton_tcg_{hazard}").setChecked(True)
 
     def _hide_unused_hazard_controls(self):
         """ゲームで使用しない旧分類項目を画面から隠す。"""
@@ -142,28 +117,10 @@ class HMGDataClassifier:
         self.main.label_classif_title_sediments.setText("土砂災害")
         self.main.label_classif_title_slope.setText("傾斜度（警戒区域外）")
 
-    def _find_layout_containing(self, layout, widget):
-        for index in range(layout.count()):
-            item = layout.itemAt(index)
-            if item.widget() is widget:
-                return layout
-            child_layout = item.layout()
-            if child_layout:
-                found = self._find_layout_containing(child_layout, widget)
-                if found:
-                    return found
-        return None
-
     def _add_game_score_controls(self):
-        """既存の実行ボタン行へ総合得点の最小限の設定を追加する。"""
+        """点数モードと再計算対象を実行ボタンの上に配置する。"""
 
-        button_layout = self._find_layout_containing(
-            self.main.scrollAreaWidgetContents.layout(),
-            self.main.pushButton_classify,
-        )
-        if button_layout is None:
-            return
-
+        score_layout = self.main.scrollAreaWidgetContents.layout()
         mode = QWidget(self.main)
         mode_layout = QHBoxLayout(mode)
         mode_layout.setContentsMargins(0, 0, 0, 0)
@@ -194,7 +151,7 @@ class HMGDataClassifier:
             ordinary_layout.addWidget(checkbox)
         ordinary_layout.addStretch()
         self.normal_mode.toggled.connect(ordinary.setVisible)
-        self.main.scrollAreaWidgetContents.layout().addWidget(ordinary, 4, 0)
+        score_layout.addWidget(ordinary, 5, 0)
 
         self.recalculation_target = QComboBox(self.main)
         self.recalculation_target.setObjectName("recalculation_target")
@@ -242,11 +199,11 @@ class HMGDataClassifier:
         self.game_mode.toggled.connect(settings.setVisible)
         settings.hide()
 
-        button_index = button_layout.indexOf(self.main.pushButton_classify)
-        button_layout.insertWidget(button_index, mode)
-        button_layout.insertWidget(button_index + 1, QLabel("再計算対象", self.main))
-        button_layout.insertWidget(button_index + 2, self.recalculation_target)
-        button_layout.insertWidget(button_index + 3, settings)
+        mode_layout.addWidget(QLabel("再計算対象", mode))
+        mode_layout.addWidget(self.recalculation_target)
+        mode_layout.addStretch()
+        score_layout.addWidget(mode, 4, 0)
+        score_layout.addWidget(settings, 5, 0)
         self.main.pushButton_classify.setText("点数を計算／再計算")
 
     def _update_game_score_status(self, result):
@@ -411,475 +368,120 @@ class HMGDataClassifier:
             f"倍率: {result.hzd_multiplier:.3f}",
         )
 
-    def on_number_changed_tornado(self):
-        self._set_percentages("tornado")
-        self.update_map_tornado()
-
-    def on_number_changed_kozui(self):
-        self._set_percentages("kozui")
-        self.update_map_kozui()
-
-    def on_number_changed_sediments(self):
-        self._set_percentages("sediments")
-        self.update_map_sediments()
-
-    def on_number_changed_tsunami(self):
-        self._set_percentages("tsunami")
-        self.update_map_tsunami()
-
-    def on_number_changed_jisuberi(self):
-        self._set_percentages("jisuberi")
-        self.update_map_jisuberi()
-
-    def on_number_changed_saigai(self):
-        self._set_percentages("saigai")
-        self.update_map_saigai()
-
-    def on_number_changed_surge(self):
-        self._set_percentages("surge")
-        self.update_map_surge()
-
-    def on_number_changed_earthquake(self):
-        self._set_percentages("earthquake")
-        self.update_map_earthquake()
-
-    def on_number_changed_slope(self):
-        self._set_percentages("slope")
-        self.update_map_slope()
-
-    def on_number_changed_refuge(self):
-        self._set_percentages("refuge")
-        self.update_map_refuge()
-
-    def on_number_changed_custom(self):
-        self._set_percentages("custom")
-        self.update_map_custom()
-
-    def on_show_chart_clicked_tornado(self):
-        self._set_map_and_chart("竜巻", "tornado", display_chart=True)
-
-    def on_show_chart_clicked_kozui(self):
-        self._set_map_and_chart("洪水", "kozui", display_chart=True)
-
-    def on_show_chart_clicked_sediments(self):
-        self._set_map_and_chart("土砂", "sediments", display_chart=True)
-
-    def on_show_chart_clicked_tsunami(self):
-        self._set_map_and_chart("津波", "tsunami", display_chart=True)
-
-    def on_show_chart_clicked_jisuberi(self):
-        self._set_map_and_chart("地すべり", "jisuberi", display_chart=True)
-
-    def on_show_chart_clicked_saigai(self):
-        self._set_map_and_chart("災害危険", "saigai", display_chart=True)
-
-    def on_show_chart_clicked_surge(self):
-        self._set_map_and_chart("高潮", "surge", display_chart=True)
-
-    def on_show_chart_clicked_earthquake(self):
-        self._set_map_and_chart("地震", "earthquake", display_chart=True)
-
-    def on_show_chart_clicked_slope(self):
-        self._set_map_and_chart("傾斜度", "slope", display_chart=True)
-
-    def on_show_chart_clicked_refuge(self):
-        self._set_map_and_chart("避難施設", "refuge", display_chart=True)
-
-    def on_show_chart_clicked_custom(self):
-        self._set_map_and_chart(
-            self.main.custom_hmg_seamlessfilename.text(), "custom", display_chart=True
-        )
-
-    def _set_percentages(self, hazard: str):
-        nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-        custom_radio_btn = getattr(self.main, f"radiobutton_custom_{hazard}")
-        stdev_radio_btn = getattr(self.main, f"radiobutton_stdev_{hazard}")
-        tcg_radio_btn = getattr(self.main, f"radiobutton_tcg_{hazard}")
-
-        try:
-            if stdev_radio_btn.isChecked() and not self.stdev_calculating:
-                nbmax_box.setReadOnly(False)
-                self._set_percentages_stdev(hazard)
-
-            if tcg_radio_btn.isChecked():
-                nbmax_box.setReadOnly(False)
-                self.set_percentages_tcg(hazard)
-
-            if custom_radio_btn.isChecked():
-                nbmax_box.setReadOnly(False)
-
-            for n in range(0, 11):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-
-                # lock box if box ID >=  designated max box
-                # and if classification method is not custom
-                if n > nbmax_box.value():
-                    percentage_box.setValue(0)
-                    percentage_box.setReadOnly(True)
-                elif custom_radio_btn.isChecked() is False:
-                    # lock if it is not custom mode
-                    percentage_box.setReadOnly(True)
-                else:
-                    percentage_box.setReadOnly(False)
-
-                # set digits rules for custom classification
-                if custom_radio_btn.isChecked():
-                    # set 100 as max value
-                    if n == nbmax_box.value():
-                        percentage_box.setValue(100)
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
-            return
-
-    def classify_stdev_tornado(self):
-        self._set_percentages_stdev("tornado")
-
-    def classify_stdev_kozui(self):
-        self._set_percentages_stdev("kozui")
-
-    def classify_stdev_sediments(self):
-        self._set_percentages_stdev("sediments")
-
-    def classify_stdev_tsunami(self):
-        self._set_percentages_stdev("tsunami")
-
-    def classify_stdev_jisuberi(self):
-        self._set_percentages_stdev("jisuberi")
-
-    def classify_stdev_saigai(self):
-        self._set_percentages_stdev("saigai")
-
-    def classify_stdev_surge(self):
-        self._set_percentages_stdev("surge")
-
-    def classify_stdev_earthquake(self):
-        self._set_percentages_stdev("earthquake")
-
-    def classify_stdev_slope(self):
-        self._set_percentages_stdev("slope")
-
-    def classify_stdev_refuge(self):
-        self._set_percentages_stdev("refuge")
-
-    def classify_stdev_custom(self):
-        self._set_percentages_stdev("custom")
-
-    def _set_percentages_stdev(self, hazard: str):
-        if not self.main.mesh_score_layer_combobox.currentLayer():
-            error_message = "対象HMGデータレイヤ(例：mesh_score)が足りません。"
-            QMessageBox.information(None, "エラー", error_message)
-            return
-
-        try:
-            mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
-            # get mesh_score target field name
-            if hazard == "custom":
-                target_field = self.main.custom_hmg_fieldname.text()
-            else:
-                target_field = getattr(constants, f"field_{hazard}")
-
-            if target_field in mesh_score_layer.fields().names():
-                field_values = [
-                    feature[target_field] for feature in mesh_score_layer.getFeatures()
-                ]
-                y_values = sorted(field_values)
-            else:
-                error_message = f"対象レイヤに「{target_field}」の属性がありません。"
-                QMessageBox.information(None, "エラー", error_message)
-                return
-
-            nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-            percentages_classes = classify_values_stdev(y_values, nbmax_box.value())
-
-            if len(percentages_classes) - 1 != nbmax_box.value():
-                self.stdev_calculating = True
-                nbmax_box.setValue(len(percentages_classes) - 1)
-
-            for n in range(0, len(percentages_classes)):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-                percentage_box.setValue(percentages_classes[n])
-
-            self.stdev_calculating = False
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
-            return
-
-    def classify_tcg_tornado(self):
-        self.set_percentages_tcg("tornado")
-
-    def classify_tcg_kozui(self):
-        self.set_percentages_tcg("kozui")
-
-    def classify_tcg_sediments(self):
-        self.set_percentages_tcg("sediments")
-
-    def classify_tcg_tsunami(self):
-        self.set_percentages_tcg("tsunami")
-
-    def classify_tcg_jisuberi(self):
-        self.set_percentages_tcg("jisuberi")
-
-    def classify_tcg_saigai(self):
-        self.set_percentages_tcg("saigai")
-
-    def classify_tcg_surge(self):
-        self.set_percentages_tcg("surge")
-
-    def classify_tcg_earthquake(self):
-        self.set_percentages_tcg("earthquake")
-
-    def classify_tcg_slope(self):
-        self.set_percentages_tcg("slope")
-
-    def classify_tcg_refuge(self):
-        self.set_percentages_tcg("refuge")
-
-    def classify_tcg_custom(self):
-        self.set_percentages_tcg("custom")
-
-    def set_percentages_tcg(self, hazard):
-        if not self.main.mesh_score_layer_combobox.currentLayer():
-            error_message = "対象HMGデータレイヤ(例：mesh_score)が足りません。"
-            QMessageBox.information(None, "エラー", error_message)
-            return
-
-        try:
-            mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
-
-            # get mesh_score target field name
-            if hazard == "custom":
-                target_field = self.main.custom_hmg_fieldname.text()
-            else:
-                target_field = getattr(constants, f"field_{hazard}")
-
-            if target_field in mesh_score_layer.fields().names():
-                field_values = [
-                    feature[target_field] for feature in mesh_score_layer.getFeatures()
-                ]
-                y_values = sorted(field_values)
-
-            else:
-                error_message = f"対象レイヤに「{target_field}」の属性がありません。"
-                QMessageBox.information(None, "エラー", error_message)
-                return
-
-            nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-
-            # test if all are equals
-            equal_values = y_values.count(y_values[0]) == len(y_values)
-            if equal_values:
-                nbmax_box.setValue(1)
-                nbmax_box.setReadOnly(True)
-                percentage_box = getattr(self.main, f"classif_percent_1_{hazard}")
-                percentage_box.setValue(100)
-                return
-
-            # classify if values are not equals
-            percentages_classes = classify_values_tcg(
-                y_values, nbmax_box.value()
-            )
-
-            # update UI
-            nbmax_box.setReadOnly(False)
-
-            for n in range(0, len(percentages_classes)):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-                percentage_box.setValue(percentages_classes[n])
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
-            return
-
-    def update_map_tornado(self):
-        self._set_map_and_chart("竜巻", "tornado")
-
-    def update_map_kozui(self):
-        self._set_map_and_chart("洪水", "kozui")
-
-    def update_map_sediments(self):
-        self._set_map_and_chart("土砂", "sediments")
-
-    def update_map_tsunami(self):
-        self._set_map_and_chart("津波", "tsunami")
-
-    def update_map_jisuberi(self):
-        self._set_map_and_chart("地すべり", "jisuberi")
-
-    def update_map_saigai(self):
-        self._set_map_and_chart("災害危険", "saigai")
-
-    def update_map_surge(self):
-        self._set_map_and_chart("高潮", "surge")
-
-    def update_map_earthquake(self):
-        self._set_map_and_chart("地震", "earthquake")
-
-    def update_map_slope(self):
-        self._set_map_and_chart("傾斜度", "slope")
-
-    def update_map_refuge(self):
-        self._set_map_and_chart("避難施設", "refuge")
-
-    def update_map_custom(self):
-        self._set_map_and_chart(self.main.custom_hmg_seamlessfilename.text(), "custom")
+    def _refresh_open_preview(self, hazard, *_args):
+        if self.preview_hazard == hazard:
+            self._show_score_preview(hazard)
+
+    def _close_score_preview(self, *_args):
+        if self.plot_widget is not None:
+            self.plot_widget.close()
+
+    def _schedule_preview_close(self, *_args):
+        QTimer.singleShot(0, self._close_preview_if_score_changed)
+
+    def _close_preview_if_score_changed(self):
+        score = self.main.mesh_score_layer_combobox.currentLayer()
+        if self.preview_source_id is not None and (score is None or score.id() != self.preview_source_id):
+            self._close_score_preview()
 
     def _handle_plot_close(self, event):
-        # Set the flag to indicate that the plot has been closed
         self.plot_widget = None
+        self.preview_hazard = None
+        self.preview_source_id = None
+        if self.preview_layer_id is not None:
+            layer_id = self.preview_layer_id
+            self.preview_layer_id = None
+            QgsProject.instance().removeMapLayer(layer_id)
+            configure_hmg_layer_tree()
         event.accept()
 
-    def _display_only(self, prefix: str, hazard_name: str) -> None:
-        """display only input layer {prefix}_{hazard_name},
-        turn off other prefix 'prefix_○○' ones"""
-        layer_tree = QgsProject.instance().layerTreeRoot()
-        names = {f"{prefix}_{hazard_name}"}
-        if prefix == "seamless" and hazard_name == constants.field_tsunami:
-            names.add(f"seamless_{constants.field_tokyo_surge}")
-        for layer in QgsProject.instance().mapLayers().values():
-            if layer.name() in names:
-                layer_tree.findLayer(layer.id()).setItemVisibilityChecked(True)
-            elif prefix in layer.name():
-                layer_tree.findLayer(layer.id()).setItemVisibilityChecked(False)
-
-    def _set_map_and_chart(
-        self, chart_title: str, hazard: str, display_chart=False
-    ) -> None:
-        if not self.main.mesh_score_layer_combobox.currentLayer():
-            error_message = "対象HMGデータレイヤ(例：mesh_score)が足りません。"
-            QMessageBox.information(None, "エラー", error_message)
+    def _show_score_preview(self, hazard, *_args):
+        score = self.main.mesh_score_layer_combobox.currentLayer()
+        field = getattr(constants, f"field_{hazard}")
+        if score is None or field not in score.fields().names():
+            QMessageBox.information(self.main, "点数プレビュー", "先にリスク値を計算してください。")
             return
 
         try:
-            mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
-
-            # get mesh_score target field name
-            if hazard == "custom":
-                target_field = self.main.custom_hmg_fieldname.text()
-            else:
-                target_field = getattr(constants, f"field_{hazard}")
-
-            if target_field in mesh_score_layer.fields().names():
-                field_values = [
-                    feature[target_field] for feature in mesh_score_layer.getFeatures()
-                ]
-                y_values = sorted(field_values)
-                x_values = list(range(1, len(field_values) + 1))
-            else:
-                error_message = f"対象レイヤに「{target_field}」の属性がありません。"
-                QMessageBox.information(None, "エラー", error_message)
+            previous = QgsProject.instance().mapLayer(self.preview_layer_id or "")
+            existing_view = previous is not None and self.preview_source_id == score.id()
+            view = previous if existing_view else hmg_hazard_view(score, field)
+            features, ranks, limit = self._rank_preview(view, field, hazard)
+            if not features:
+                QMessageBox.information(self.main, "点数プレビュー", "表示できるマスがありません。")
                 return
+            rank_field = f"t_{field}"
+            self._write_rank_field(view, rank_field, features, ranks)
+            style_hmg_rank_layer(view, rank_field, limit)
 
-            if display_chart:
-                if self.plot_widget:
-                    # if plot exists, update
-                    self.plot_widget.clear()
-                else:
-                    # If plot not exists Create a Pyqtgraph PlotWidget
-                    # Switch to using white background and black foreground
-                    pg.setConfigOption("background", "w")
-                    pg.setConfigOption("foreground", "k")
-                    self.plot_widget = pg.plot(title="HMGデータグラフ")
-                    self.plot_widget.closeEvent = self._handle_plot_close
+            title = getattr(self.main, f"label_classif_title_{hazard}").text()
+            view.setCustomProperty("hmg/preview-label", f"{title}（プレビュー）")
+            if not existing_view:
+                add_to_map(view, "mesh_score_preview")
+            self.preview_layer_id = view.id()
+            self.preview_source_id = score.id()
+            self.preview_hazard = hazard
+            configure_hmg_layer_tree()
+            tree = QgsProject.instance().layerTreeRoot()
+            tree.findLayer(view.id()).setItemVisibilityChecked(True)
+            tree.findLayer(score.id()).setItemVisibilityChecked(False)
 
-                # Add scatter plot to the Pyqtgraph PlotWidget
-                scatter = pg.ScatterPlotItem(
-                    x=x_values,
-                    y=y_values,
-                    size=5,
-                    pen=pg.mkPen(None),
-                    brush=pg.mkBrush(0, 0, 255),
-                    name=chart_title,
-                )
-                self.plot_widget.addItem(scatter)
-                self.plot_widget.getPlotItem().getViewBox().setRange(
-                    yRange=[0, max(y_values)]
-                )
+            counts = Counter(ranks)
+            points = list(range(limit + 1))
+            if self.plot_widget is None:
+                self.plot_widget = pg.plot(background="w")
+                self.plot_widget.resize(500, 300)
+                self.plot_widget.closeEvent = self._handle_plot_close
+            else:
+                self.plot_widget.clear()
+            self.plot_widget.setWindowTitle(f"{title}の点数プレビュー")
+            self.plot_widget.setTitle(f"{title}の点数分布（プレビュー）", color="#243343")
+            self.plot_widget.setLabel("bottom", "点数")
+            self.plot_widget.setLabel("left", "マス数")
+            for axis in ("bottom", "left"):
+                self.plot_widget.getAxis(axis).setPen("#52616f")
+                self.plot_widget.getAxis(axis).setTextPen("#243343")
+            self.plot_widget.getAxis("bottom").setTicks([[(point, str(point)) for point in points]])
+            self.plot_widget.addItem(pg.BarGraphItem(
+                x=points, height=[counts[point] for point in points], width=0.72,
+                brushes=[pg.mkBrush("#94a3b8" if point == 0 else get_color_from_range(point, limit))
+                         for point in points],
+            ))
+            self.plot_widget.setXRange(-0.6, limit + 0.6, padding=0)
+            largest = max(counts.values())
+            step = max(1, (largest + 4) // 5)
+            self.plot_widget.getAxis("left").setTicks([[(n, str(n)) for n in range(0, largest + 1, step)]])
+            self.plot_widget.setYRange(0, largest + step, padding=0)
+        except (LayerScoringError, ValueError) as error:
+            QMessageBox.warning(self.main, "点数プレビュー", str(error))
 
-                # Set axis labels
-                self.plot_widget.setLabel("bottom", "メッシュ数", color="black")
-                self.plot_widget.setLabel("left", "体積", color="blue")
+    def _rank_preview(self, layer, field, hazard):
+        limit = getattr(self.main, f"classif_nbmax_{hazard}").value()
+        stdev = getattr(self.main, f"radiobutton_stdev_{hazard}").isChecked()
+        method = classify_standard_deviation_ranks if stdev else classify_tcg_ranks
+        features = list(layer.getFeatures(QgsFeatureRequest().addOrderBy(field)))
+        ranks = ranks_for_hazard(features, field, partial(method, max_rank=limit), max_rank=limit)
+        return features, ranks, limit
 
-                # set title
-                self.plot_widget.setTitle(chart_title)
-
-            # set classes for map and chart
-            # set default minimum class as 0.001
-            # under minimum is set transparent
-
-            breaks = [[0, constants.MAP_MIN_VALUE, "transparent"]]
-            break_min = 0
-            nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-
-            for n in range(0, nbmax_box.value() + 1):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-                percent_value = percentage_box.value()
-
-                # get mesh value from percentage
-                break_max = get_mesh_value_from_percentage(y_values, percent_value)
-                # first value should be the last 0 value
-                if break_max > 0 and n == 0:
-                    break_max = 0
-
-                # get color to show in graph and map
-                color = get_color_from_range(n + 1, nbmax_box.value() + 1)
-
-                # graph : add break_max line as plot
-                if display_chart:
-                    line_label = f"{percent_value}% ({round(break_max,1)})"
-                    percent_line = self.plot_widget.plot(
-                        [0, len(y_values)],
-                        [break_max, break_max],
-                        pen=pg.mkPen(color, width=2),
-                        name=line_label,
-                    )
-                    # labeling
-                    label_item = pg.TextItem(text=line_label, color=color)
-                    self.plot_widget.addItem(label_item)
-                    label_item.setPos(0, break_max)
-
-                    self.plot_widget.addItem(percent_line)
-
-                # calculate break for maps
-                breaks.append([break_min, break_max, color])
-                break_min = break_max
-
-            # reflect to hazard mesh layer
-            # create if not exists
-            if not QgsProject.instance().mapLayersByName(f"mesh_score_{target_field}"):
-                add_layer = hmg_hazard_view(mesh_score_layer, target_field)
-                add_to_map(add_layer, f"mesh_score_{target_field}")
-                configure_hmg_layer_tree()
-
-            hazard_mesh_layer = QgsProject.instance().mapLayersByName(
-                f"mesh_score_{target_field}"
-            )[0]
-
-            graduate_layer(hazard_mesh_layer, target_field, breaks)
-
-            self._display_only("mesh_score", target_field)
-            self._display_only("seamless", target_field)
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
-            return
+    @staticmethod
+    def _write_rank_field(layer, field, features, ranks):
+        if layer.isEditable() or not layer.startEditing():
+            raise LayerScoringError("点数を保存するには、対象レイヤーの編集を終了してください。")
+        try:
+            if layer.fields().indexFromName(field) < 0:
+                if not layer.addAttribute(QgsField(field, QVariant.Int)):
+                    raise LayerScoringError(f"点数フィールド「{field}」を追加できませんでした。")
+                layer.updateFields()
+            index = layer.fields().indexFromName(field)
+            for feature, rank in zip(features, ranks):
+                if not layer.changeAttributeValue(feature.id(), index, rank):
+                    raise LayerScoringError(f"「{field}」の点数を更新できませんでした。")
+            if not layer.commitChanges():
+                raise LayerScoringError("点数を保存できませんでした: " + " / ".join(layer.commitErrors()))
+        except Exception:
+            if layer.isEditable():
+                layer.rollBack()
+            raise
 
     def _set_classified_hazard_score(self):
         """
@@ -949,10 +551,16 @@ class HMGDataClassifier:
                 calculate_hazard_total(mesh_score_layer, required_rank_fields, discard_game_fields=True)
                 style_hmg_score_layer(mesh_score_layer, constants.field_hazard_score)
 
-            # Rebuild display copies from the ranks saved on the score layer.
-            for hazard_field in rank_fields_added:
-                hazard_name = hazard_field[2:]
-                add_to_map(hmg_hazard_view(mesh_score_layer, hazard_name), f"mesh_score_{hazard_name}")
+            self._close_score_preview()
+            # Use the same colors for stored scores and the preview.
+            for hazard in hazards:
+                field = getattr(constants, f"field_{hazard}")
+                rank_field = f"t_{field}"
+                if rank_field in rank_fields_added:
+                    view = hmg_hazard_view(mesh_score_layer, field)
+                    limit = getattr(self.main, f"classif_nbmax_{hazard}").value()
+                    style_hmg_rank_layer(view, rank_field, limit)
+                    add_to_map(view, f"mesh_score_{field}")
             ensure_hmg_basemaps()
             configure_hmg_layer_tree()
 
@@ -986,78 +594,13 @@ class HMGDataClassifier:
         custom_field_name: str,
         hazards=None,
     ) -> list:
-        # list of added fields
-        rank_fields_added = []
-        target_hazards = hazards or constants.hazards_ui_names
-        for hazard in target_hazards:
-            # get mesh_score target field name
-            if hazard == "custom":
-                target_field = custom_field_name
-            else:
-                target_field = getattr(constants, f"field_{hazard}")
-
-            if target_field not in mesh_score_layer.fields().names():
+        added = []
+        for hazard in constants.hazards_ui_names if hazards is None else hazards:
+            field = custom_field_name if hazard == "custom" else getattr(constants, f"field_{hazard}")
+            if field not in mesh_score_layer.fields().names():
                 continue
-            # get ranks from values
-            rank_field = f"t_{target_field}"
-
-            stdev_button = getattr(self.main, f"radiobutton_stdev_{hazard}")
-            tcg_button = getattr(self.main, f"radiobutton_tcg_{hazard}")
-            nbmax_box = getattr(self.main, f"classif_nbmax_{hazard}")
-            if stdev_button.isChecked():
-                classify = partial(classify_standard_deviation_ranks, max_rank=nbmax_box.value())
-            elif tcg_button.isChecked():
-                classify = partial(classify_tcg_ranks, max_rank=nbmax_box.value())
-            else:
-                # get ranks for standard deviation or custom method as defined in UI
-                classify = partial(self._get_ui_ranks, hazard=hazard)
-            request = QgsFeatureRequest().addOrderBy(target_field, ascending=True)
-            features = list(mesh_score_layer.getFeatures(request))
-            ranks = ranks_for_hazard(features, target_field, classify, max_rank=nbmax_box.value())
-
-            # add tcg rank field if not exists
-            if rank_field not in mesh_score_layer.fields().names():
-                mesh_score_layer.startEditing()
-                mesh_score_layer.addAttribute(QgsField(rank_field, QVariant.Int))
-                mesh_score_layer.commitChanges()
-
-            # calculate tcg rank
-            mesh_score_layer.startEditing()
-            # input y_values to be in ascending order :[0,10,255,3598,3699,8555]
-            # associated tcg_ranks : [0,1,2,4,4,6]
-            # Sort the features based on hazard score ascending order
-            # Update the tcg rank field based on the sorting order
-            rank_index = mesh_score_layer.fields().indexFromName(rank_field)
-            for feature, rank in zip(features, ranks):
-                mesh_score_layer.changeAttributeValue(feature.id(), rank_index, rank)
-
-            # Stop editing and save changes
-            mesh_score_layer.commitChanges()
-
-            rank_fields_added.append(rank_field)
-
-        return rank_fields_added
-
-    def _get_ui_ranks(self, values: list, hazard: str) -> list:
-        """Return a list of rank associated to ui input values
-        and percentages set
-        input values :[0,10,255,3598,3699,8555]
-        output ui_ranks : [0,0,1,2,3,4]
-        """
-        ui_ranks = []
-        for value in values:
-            for n in range(0, 11):
-                percentage_box = getattr(self.main, f"classif_percent_{n}_{hazard}")
-                percent_value = percentage_box.value()
-                break_max = get_mesh_value_from_percentage(values, percent_value)
-
-                if value == break_max and value > 0 and sum(ui_ranks) == 0:
-                    print(value, break_max, 1)
-                    ui_ranks.append(1)
-                    break
-                elif value <= break_max:
-                    print(value, break_max, n)
-                    ui_ranks.append(n)
-                    break
-
-        return ui_ranks
+            features, ranks, _ = self._rank_preview(mesh_score_layer, field, hazard)
+            rank_field = f"t_{field}"
+            self._write_rank_field(mesh_score_layer, rank_field, features, ranks)
+            added.append(rank_field)
+        return added
