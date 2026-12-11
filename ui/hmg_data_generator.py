@@ -96,9 +96,20 @@ class HMGDataGenerator:
         self.main.nb_mesh1.setValue(12)
         self.main.nb_mesh2.setRange(1, 8)
         self.main.nb_mesh2.setValue(8)
+        self.main.radioButton_point.toggled.connect(self._set_mesh_method_controls)
+        self.main.pushButton_mesh_game_preset.clicked.connect(self._set_game_mesh_size)
+        self._set_mesh_method_controls(self.main.radioButton_point.isChecked())
 
         # default inland value
         self.main.spin_inland_percentage.setValue(10)
+
+    def _set_mesh_method_controls(self, use_point):
+        self.main.mesh_city_inputs.setEnabled(not use_point)
+        self.main.mesh_point_inputs.setEnabled(use_point)
+
+    def _set_game_mesh_size(self):
+        self.main.nb_mesh1.setValue(7)
+        self.main.nb_mesh2.setValue(7)
 
     def _set_log_csv_data(self):
         # Take csv file in data folder as default, and CSV log data if provided

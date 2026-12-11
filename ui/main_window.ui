@@ -553,6 +553,7 @@
            </widget>
           </item>
           <item>
+           <widget class="QWidget" name="mesh_city_inputs">
            <layout class="QGridLayout" name="gridLayout_5">
             <item row="0" column="0">
              <widget class="QLabel" name="label_2">
@@ -626,6 +627,7 @@
                 </widget>
             </item>  
            </layout>
+           </widget>
           </item>
           <item>
            <widget class="QRadioButton" name="radioButton_point">
@@ -635,6 +637,13 @@
            </widget>
           </item>
           <item>
+           <widget class="QWidget" name="mesh_point_inputs">
+            <layout class="QVBoxLayout" name="mesh_point_layout">
+             <property name="leftMargin"><number>0</number></property>
+             <property name="topMargin"><number>0</number></property>
+             <property name="rightMargin"><number>0</number></property>
+             <property name="bottomMargin"><number>0</number></property>
+             <item>
           <layout class="QGridLayout" name="gridLayout_scalewidget">
             <item row="0" column="0">
               <widget class="QLabel" name="label_scalepoint">
@@ -764,6 +773,15 @@
              <item row="9" column="2">
               <widget class="QSpinBox" name="nb_mesh2"/>
              </item>
+             <item row="10" column="1" colspan="2" alignment="Qt::AlignLeft">
+              <widget class="QPushButton" name="pushButton_mesh_game_preset">
+               <property name="text"><string>サイガイ防衛隊用 7×7</string></property>
+               <property name="toolTip"><string>メッシュ数を7×7に設定します。</string></property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
             </layout>
            </widget>
           </item>
