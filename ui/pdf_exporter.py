@@ -115,10 +115,9 @@ class PDFExporter:
             getattr(self.main, f"label_{suffix}").hide()
 
         self.main.radioButton_hmg11_tsunami.setChecked(True)
+        self.main.radioButton_hmg11_tsunami.hide()
         self.main.radioButton_hmg11_surge.hide()
-
-        # set tsunami radiobutton as default for hmg11
-        self.main.radioButton_hmg11_tsunami.setChecked(True)
+        self.main.radioButton_hmg11_tsunami.toggled.connect(self._update_coastal_page_name)
 
         # set default copyright
         self.main.pdf_map_copyright.setText(
@@ -126,6 +125,9 @@ class PDFExporter:
         )
         self.main.label_pdffolder.setText("出力先")
         self.main.label_maptitle.setText("出力名・PDFタイトル")
+
+    def _update_coastal_page_name(self, tsunami):
+        self.main.checkBox_hmg11.setText("津波" if tsunami else "高潮")
 
     def _find_layout_containing(self, layout, widget):
         for index in range(layout.count()):
