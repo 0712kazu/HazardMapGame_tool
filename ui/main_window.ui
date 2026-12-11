@@ -492,6 +492,13 @@
             <item row="0" column="1">
              <widget class="QgsFileWidget" name="FileWidget_log"/>
             </item>
+            <item row="0" column="2">
+             <widget class="QPushButton" name="pushButton_exportlog">
+              <property name="text">
+               <string>CSVで保存</string>
+              </property>
+             </widget>
+            </item>
             <item row="0" column="0">
              <widget class="QLabel" name="label_9">
               <property name="text">
@@ -508,6 +515,13 @@
              </item>
              <item row="1" column="1">
               <widget class="QComboBox" name="comboBox_meshprodlog"/>
+             </item>
+             <item row="1" column="2">
+              <widget class="QPushButton" name="pushButton_deletelog">
+               <property name="text">
+                <string>選択した履歴を削除</string>
+               </property>
+              </widget>
              </item>
              <item row="2" column="0">
              <widget class="QLabel" name="label_10">

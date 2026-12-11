@@ -1,8 +1,12 @@
 import processing
 import csv
+from contextlib import contextmanager
+from codecs import BOM_UTF8
+from io import StringIO
 import os
+from pathlib import Path
 
-from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
 from qgis.core import QgsProject, QgsRectangle, QgsVectorLayer, QgsPointXY
 from qgis.PyQt import QtCore
 from qgis.utils import iface
@@ -79,8 +83,10 @@ class HMGDataGenerator:
         # set log file
         self._set_log_csv_data()
         self.main.FileWidget_log.fileChanged.connect(self._set_log_csv_data)
-        self.main.comboBox_meshprodlog.currentTextChanged.connect(self._on_log_changed)
+        self.main.comboBox_meshprodlog.currentIndexChanged.connect(self._on_log_changed)
         self.main.pushButton_savelog.clicked.connect(self.save_log)
+        self.main.pushButton_deletelog.clicked.connect(self.delete_log)
+        self.main.pushButton_exportlog.clicked.connect(self.export_logs)
 
         # mesh size
         self.main.nb_mesh1.setRange(1, 12)
@@ -100,50 +106,109 @@ class HMGDataGenerator:
                 os.path.dirname(__file__), constants.data_dir, "mesh_production_log.csv"
             )
 
-        self.main.comboBox_meshprodlog.clear()
-        self.main.comboBox_meshprodlog.addItem("Select...")
-        with open(self.log_csv, "r") as f:
-            reader = csv.DictReader(f)
-            lognames = list(dict.fromkeys([row["title"] for row in reader]))
-            for logname in lognames:
-                self.main.comboBox_meshprodlog.addItem(logname)
+        try:
+            _, _, logs = self._read_log_csv(Path(self.log_csv).read_bytes())
+        except (OSError, ValueError, csv.Error) as error:
+            self._refresh_log_list([], available=False)
+            QMessageBox.warning(self.main, "ログCSVを開けません", str(error))
+            return
+        self._refresh_log_list(logs)
 
-    def _on_log_changed(self):
+    def _refresh_log_list(self, logs, *, available=True):
+        combo = self.main.comboBox_meshprodlog
+        with QtCore.QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem("選択してください")
+            combo.addItems(list(dict.fromkeys(row["title"] for row in logs)))
+        self.main.pushButton_deletelog.setEnabled(False)
+        self.main.pushButton_savelog.setEnabled(available)
+        self.main.pushButton_exportlog.setEnabled(available)
+
+    @staticmethod
+    def _read_log_csv(payload):
+        encoding = "utf-8-sig" if payload.startswith(BOM_UTF8) else "utf-8"
+        try:
+            contents = payload.decode(encoding)
+        except UnicodeDecodeError:
+            if encoding == "utf-8-sig":
+                raise
+            encoding = "cp932"
+            contents = payload.decode(encoding)
+        reader = csv.DictReader(StringIO(contents, newline=""))
+        fields = reader.fieldnames
+        if not fields or "title" not in fields:
+            raise ValueError("ログCSVに title 列がありません。")
+        logs = list(reader)
+        if any(None in row or any(value is None for value in row.values()) for row in logs):
+            raise ValueError("ログCSVに見出しと列数が一致しない行があります。")
+        return encoding, fields, logs
+
+    @staticmethod
+    def _write_log_file(path, payload):
+        output = QtCore.QSaveFile(str(path))
+        if not output.open(QtCore.QIODevice.WriteOnly):
+            raise OSError(output.errorString())
+        if output.write(payload) != len(payload):
+            error = output.errorString()
+            output.cancelWriting()
+            raise OSError(error)
+        if not output.commit():
+            raise OSError(output.errorString())
+
+    @contextmanager
+    def _edit_log_csv(self):
+        lock = QtCore.QLockFile(str(Path(self.log_csv).resolve()) + ".lock")
+        if not lock.tryLock():
+            raise OSError("ログCSVを編集中か、保存先に書き込めません。")
+        try:
+            yield
+        finally:
+            lock.unlock()
+
+    def _write_log_csv(self, encoding, fields, logs):
+        output = StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(logs)
+        self._write_log_file(Path(self.log_csv).resolve(), output.getvalue().encode(encoding))
+
+    def _on_log_changed(self, index):
+        self.main.pushButton_deletelog.setEnabled(index > 0)
+        if index <= 0:
+            return
+
         # set map to webmercator
         set_map_canvas_to_webmercator()
 
-        with open(self.log_csv, "r") as f:
-            reader = csv.DictReader(f)
-            logs = [
-                row
-                for row in reader
-                if row["title"] == self.main.comboBox_meshprodlog.currentText()
-            ]
-
-            for log in logs:
-                if log["type"] == "city":
-                    self.main.filter_pref.setText("")
-                    self.main.filter_city.setText("")
-                    self.main.radioButton_city.setChecked(True)
-                    self.main.comboBox_pref.setCurrentText(log["pref"])
-                    self.main.comboBox_city.setCurrentText(log["city"])
-                    # center map canvas to city
-                    self._on_city_changed()
-                if log["type"] == "point":
-                    self.main.radioButton_point.setChecked(True)
-                    self.main.comboBox_orientation.setCurrentText(log["orientation"])
-                    self.main.lineEdit_x.setText(log["center_x"])
-                    self.main.lineEdit_y.setText(log["center_y"])
-                    self.main.nb_mesh1.setValue(int(log["mesh_size_long"]))
-                    self.main.nb_mesh2.setValue(int(log["mesh_size_short"]))
-                    self.main.a1_scale_widget.setScale(
-                        float(log["scale"].split(":")[1])
-                    )
-                    # center map canvas  to centroid
-                    iface.mapCanvas().zoomScale(120000)
-                    iface.mapCanvas().setCenter(
-                        QgsPointXY(float(log["center_x"]), float(log["center_y"]))
-                    )
+        try:
+            _, _, rows = self._read_log_csv(Path(self.log_csv).read_bytes())
+        except (OSError, ValueError, csv.Error) as error:
+            QMessageBox.warning(self.main, "ログCSVを開けません", str(error))
+            return
+        logs = [
+            row for row in rows
+            if row["title"] == self.main.comboBox_meshprodlog.currentText()
+        ]
+        for log in logs:
+            if log["type"] == "city":
+                self.main.filter_pref.setText("")
+                self.main.filter_city.setText("")
+                self.main.radioButton_city.setChecked(True)
+                self.main.comboBox_pref.setCurrentText(log["pref"])
+                self.main.comboBox_city.setCurrentText(log["city"])
+                self._on_city_changed()
+            if log["type"] == "point":
+                self.main.radioButton_point.setChecked(True)
+                self.main.comboBox_orientation.setCurrentText(log["orientation"])
+                self.main.lineEdit_x.setText(log["center_x"])
+                self.main.lineEdit_y.setText(log["center_y"])
+                self.main.nb_mesh1.setValue(int(log["mesh_size_long"]))
+                self.main.nb_mesh2.setValue(int(log["mesh_size_short"]))
+                self.main.a1_scale_widget.setScale(float(log["scale"].split(":")[1]))
+                iface.mapCanvas().zoomScale(120000)
+                iface.mapCanvas().setCenter(
+                    QgsPointXY(float(log["center_x"]), float(log["center_y"]))
+                )
 
     def save_log(self):
         # checkpoint 1: title should not be empty
@@ -151,19 +216,6 @@ class HMGDataGenerator:
             QMessageBox.information(None, "エラー", "ログ名を指定してください。")
             return
 
-        with open(self.log_csv, "r") as f:
-            # checkpoint 2 : title should not already exists
-            reader = csv.DictReader(f)
-            titles = list(dict.fromkeys([row["title"] for row in reader]))
-            if self.main.lineEdit_title.text() in titles:
-                QMessageBox.information(
-                    None,
-                    "エラー",
-                    f"ログ名「{self.main.lineEdit_title.text()}」は既に使用されています。",
-                )
-                return
-
-        # 2 checkpoints passed, save log
         if self.main.radioButton_city.isChecked():
             log = {
                 "title": self.main.lineEdit_title.text(),
@@ -201,19 +253,64 @@ class HMGDataGenerator:
                 "mesh_size_long": self.main.nb_mesh1.value(),
                 "mesh_size_short": self.main.nb_mesh2.value(),
             }
-        # save in csv file
-        with open(self.log_csv, "a", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=log.keys())
-            writer.writerow(log)
-
-        # update log list
-        self._set_log_csv_data()
+        try:
+            with self._edit_log_csv():
+                encoding, fields, logs = self._read_log_csv(Path(self.log_csv).read_bytes())
+                if any(row["title"] == log["title"] for row in logs):
+                    raise ValueError(f"ログ名「{log['title']}」は既に使用されています。")
+                logs.append(log)
+                self._write_log_csv(encoding, fields, logs)
+        except (OSError, ValueError, csv.Error) as error:
+            QMessageBox.warning(self.main, "履歴を保存できません", str(error))
+            return
+        self._refresh_log_list(logs)
 
         QMessageBox.information(
             None,
             "Information",
             f"ログ「{self.main.lineEdit_title.text()}」を保存しました。",
         )
+
+    def delete_log(self):
+        combo = self.main.comboBox_meshprodlog
+        if combo.currentIndex() <= 0:
+            return
+        title = combo.currentText()
+        answer = QMessageBox.question(
+            self.main, "履歴の削除", f"ログ「{title}」を削除しますか？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            with self._edit_log_csv():
+                encoding, fields, logs = self._read_log_csv(Path(self.log_csv).read_bytes())
+                remaining = [row for row in logs if row["title"] != title]
+                if len(logs) - len(remaining) > 1:
+                    raise ValueError(f"同じログ名「{title}」が複数あります。CSVでログ名を確認してください。")
+                if remaining != logs:
+                    self._write_log_csv(encoding, fields, remaining)
+        except (OSError, ValueError, csv.Error) as error:
+            QMessageBox.warning(self.main, "履歴を削除できません", str(error))
+            return
+        self._refresh_log_list(remaining)
+
+    def export_logs(self):
+        source = Path(self.log_csv)
+        filename, _ = QFileDialog.getSaveFileName(
+            self.main, "ログCSVを保存", source.name, "CSV (*.csv)",
+        )
+        if not filename:
+            return
+        if not filename.lower().endswith(".csv"):
+            filename += ".csv"
+        target = Path(filename)
+        try:
+            if target.resolve() == source.resolve():
+                return
+            self._write_log_file(target, source.read_bytes())
+        except OSError as error:
+            QMessageBox.warning(self.main, "ログCSVを保存できません", str(error))
 
     def _set_shikuchoson_csv_data(self):
         # Take csv file in data folder as default, and seamless data if provided
