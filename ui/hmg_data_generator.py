@@ -558,7 +558,14 @@ class HMGDataGenerator:
 
             add_to_map(mesh_lyr, "mesh")
 
-            QMessageBox.information(None, "完了", "メッシュの作成が完了しました。")
+            score_tab = self.main.tabWidget.indexOf(self.main.tab_3_hmg_data_generator)
+            tab_name = self.main.tabWidget.tabText(score_tab)
+            risk_button = self.main.pushButton_processhmg.text()
+            QMessageBox.information(
+                self.main,
+                "メッシュ作成完了",
+                f"メッシュを作成しました。\n\n次は「{tab_name}」タブで「{risk_button}」を押してください。",
+            )
 
         except Exception as e:
             QMessageBox.information(
@@ -777,11 +784,12 @@ class HMGDataGenerator:
             ensure_hmg_basemaps()
             configure_hmg_layer_tree()
 
-            # message end
-            message = "HMGデータの作成が完了しました。\n計算した属性:\n"
-            for hazard_processed in hmg_processed:
-                message += f"{hazard_processed}\n"
-            QMessageBox.information(None, "完了", message)
+            score_button = self.main.pushButton_classify.text()
+            QMessageBox.information(
+                self.main,
+                "リスク値の計算完了",
+                f"リスク値を計算しました。\n\n次は「{score_button}」を押してください。",
+            )
 
         except Exception as e:
             QMessageBox.information(
