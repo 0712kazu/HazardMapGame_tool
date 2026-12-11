@@ -14,6 +14,7 @@ from qgis.utils import iface
 import constants
 
 from hmg_utils import (
+    HMG_FRAME_ID,
     add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
     hmg_hazard_view, is_hmg_layer, remove_layer, style_hmg_score_layer,
 )
@@ -765,6 +766,7 @@ class HMGDataGenerator:
                 add_to_map(hazard_lyr, f"mesh_score_{hazard}")
 
             # Add final mesh score (all) layer to map
+            mesh_lyr.setCustomProperty(HMG_FRAME_ID, waku_lyr.id())
             add_to_map(mesh_lyr, "mesh_score")
             style_hmg_score_layer(mesh_lyr, None)
             style_hmg_score_layer(waku_lyr, None, board=True)

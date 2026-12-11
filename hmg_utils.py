@@ -29,6 +29,9 @@ from constants import HILLSHADE_OPACITY, RELIEF_OPACITY
 from converter.mesh_score_classifier import get_color_from_range
 
 
+HMG_FRAME_ID = "hmg/board-frame-id"
+
+
 def unpack_zips_from_dir(target_dir: str, extracted_dir: str):
     """unpack all zip files in target_dir to extract_dir"""
     zips = [

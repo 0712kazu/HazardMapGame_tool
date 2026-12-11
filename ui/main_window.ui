@@ -1247,6 +1247,32 @@
        <item row="0" column="0">
         <layout class="QVBoxLayout" name="verticalLayout">
         <item>
+         <layout class="QGridLayout" name="pdf_output_target_layout">
+          <item row="0" column="0">
+           <widget class="QLabel" name="label_pdf_target_caption">
+            <property name="text"><string>対象レイヤー</string></property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLabel" name="label_pdf_target">
+            <property name="textFormat"><enum>Qt::PlainText</enum></property>
+            <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+            <property name="toolTip"><string>「リスク計算・点数調整」タブで対象レイヤーを変更できます。</string></property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="label_pdf_mode_caption">
+            <property name="text"><string>現在のモード</string></property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QLabel" name="label_pdf_mode">
+            <property name="toolTip"><string>「リスク計算・点数調整」タブでモードを変更できます。</string></property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_sumhazard">
         <item>
              <widget class="QPushButton" name="pushButton_total_hazard">
@@ -1259,7 +1285,7 @@
               </rect>
               </property>
               <property name="text">
-               <string>選択した項目で点数を集計する</string>
+               <string>総合点を再集計</string>
               </property>
              </widget>
             </item>

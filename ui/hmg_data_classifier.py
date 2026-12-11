@@ -34,6 +34,7 @@ from converter.mesh_score_classifier import (
 
 import constants
 from hmg_utils import (
+    HMG_FRAME_ID,
     add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
     hmg_hazard_view, is_hmg_layer, style_hmg_rank_layer, style_hmg_score_layer,
 )
@@ -323,6 +324,8 @@ class HMGDataClassifier:
             # Keep the style and opacity stored in the package.
             project.addMapLayer(layer)
         score = layers["mesh_score"]
+        if "waku" in layers:
+            score.setCustomProperty(HMG_FRAME_ID, layers["waku"].id())
         for field in score.fields().names():
             if field.startswith("t_"):
                 add_to_map(hmg_hazard_view(score, field[2:]), f"mesh_score_{field[2:]}")

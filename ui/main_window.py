@@ -28,7 +28,6 @@ class MainWindow(QDialog):
 
         self.pushButton_processhmg.setText("リスク値を計算")
         self.pushButton_classify.setText("点数を再計算")
-        self.pushButton_total_hazard.setText("現在の点数を確認")
 
         self.QgsFileWidget_tatumaki.hide()
         self.QgsFileWidget_refuge.hide()

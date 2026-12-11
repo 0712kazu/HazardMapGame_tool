@@ -7,6 +7,8 @@ from qgis.core import (
     QgsLayoutExporter,
     QgsVectorFileWriter,
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
+    QgsMapLayerStyle,
 )
 from qgis.PyQt.QtXml import QDomDocument
 from qgis.PyQt.QtGui import QPainter
@@ -38,7 +40,7 @@ from converter.hmg2pdf import (
     calculate_hazard_rank,
 )
 from hmg_utils import (
-    get_layer_orientation,
+    HMG_FRAME_ID,
     add_xyz_basemap_layer,
     add_to_map,
     configure_hmg_layer_tree,
@@ -74,6 +76,11 @@ class PDFExporter:
         self.main.pushButton_total_hazard.clicked.connect(self._on_total_hazard_clicked)
         self.main.pushButton_cancel_pdf.clicked.connect(lambda: self.main.close())
         self._add_data_export_button()
+        self.main.pdf_output_target_layout.setColumnStretch(1, 1)
+        layer_picker = self.main.mesh_score_layer_combobox
+        layer_picker.layerChanged.connect(self._update_output_target)
+        layer_picker.model().dataChanged.connect(self._update_output_target)
+        self._update_output_target()
 
         # set default checkbox
         default_pdf_to_exports = [
@@ -142,20 +149,34 @@ class PDFExporter:
         self.export_data_button.setObjectName("pushButton_export_game_data")
         self.export_data_button.clicked.connect(self._on_export_data_clicked)
         game_mode = self.main.hmg_data_classifier.game_mode
-        game_mode.toggled.connect(self._update_data_export_label)
-        self._update_data_export_label(game_mode.isChecked())
+        game_mode.toggled.connect(self._update_output_mode)
+        self._update_output_mode(game_mode.isChecked())
         button_layout.insertWidget(
             button_layout.indexOf(self.main.pushButton_export_pdf),
             self.export_data_button,
         )
         self.main.pushButton_export_pdf.setText("PDFを出力")
 
-    def _update_data_export_label(self, game_mode):
+    def _selected_output_layer(self):
+        layer = self.main.mesh_score_layer_combobox.currentLayer()
+        return layer if layer is not None and layer.isValid() else None
+
+    def _update_output_target(self, *_args):
+        layer = self._selected_output_layer()
+        self.main.label_pdf_target.setText(layer.name() if layer is not None else "未選択")
+
+    def _update_output_mode(self, game_mode):
+        self.main.label_pdf_mode.setText("守れ！サイガイ防衛隊" if game_mode else "通常版")
+        self.main.pushButton_total_hazard.setText(
+            "ゲーム用総合得点を表示" if game_mode else "総合点を再集計"
+        )
         self.export_data_button.setText("処理データ・ゲームデータを出力" if game_mode else "処理データを出力")
+        for button in (self.main.pushButton_total_hazard, self.export_data_button):
+            button.setMinimumWidth(button.sizeHint().width())
 
     def _on_export_data_clicked(self):
         game_mode = self.main.hmg_data_classifier.game_mode.isChecked()
-        layer = self.main.mesh_score_layer_combobox.currentLayer()
+        layer = self._selected_output_layer()
         if layer is None:
             QMessageBox.information(
                 None, "エラー", "点数を計算したメッシュレイヤを選択してください。"
@@ -186,15 +207,15 @@ class PDFExporter:
         QMessageBox.information(None, "完了", message)
 
     def _on_total_hazard_clicked(self):
-        mesh_lyr = self.main.mesh_score_layer_combobox.currentLayer()
+        mesh_lyr = self._selected_output_layer()
         if mesh_lyr is None:
-            error_message = "「mesh_score」レイヤが足りません。"
+            error_message = "点数を計算したメッシュレイヤを選択してください。"
             QMessageBox.information(None, "エラー", error_message)
             return
 
         if self.main.hmg_data_classifier.game_mode.isChecked():
             if "HZD" not in mesh_lyr.fields().names() or mesh_lyr.customProperty(GAME_SCORES_STALE, False):
-                QMessageBox.information(self.main, "現在の点数を確認", "サイガイ防衛隊用の点数を計算／再計算してください。")
+                QMessageBox.information(self.main, "ゲーム用総合得点を表示", "サイガイ防衛隊用の点数を計算／再計算してください。")
                 return
             style_hmg_score_layer(mesh_lyr, "HZD")
             configure_hmg_layer_tree()
@@ -240,17 +261,9 @@ class PDFExporter:
             QMessageBox.information(None, "エラー", error_message)
             return
 
-        # check waku
-        if not QgsProject.instance().mapLayersByName("waku"):
-            error_message = "「waku」レイヤが足りません。"
-            QMessageBox.information(None, "エラー", error_message)
-            return
-
-        if QgsProject.instance().mapLayersByName("mesh_score"):
-            mesh_lyr = QgsProject.instance().mapLayersByName("mesh_score")[0]
-        else:
-            error_message = "「mesh_score」レイヤが足りません。"
-            QMessageBox.information(None, "エラー", error_message)
+        mesh_lyr = self._selected_output_layer()
+        if mesh_lyr is None or mesh_lyr.extent().isEmpty():
+            QMessageBox.information(self.main, "エラー", "点数を計算したメッシュレイヤを選択してください。")
             return
 
         # check fields
@@ -266,17 +279,22 @@ class PDFExporter:
         missing_layers = []
 
         try:
-            # style mesh_score layer
+            ranked_hazard = self._total_hazard_score(mesh_lyr)
+
+            # Apply the PDF grid style only in the print layout.
             qml_file = os.path.join(
                 os.path.dirname(__file__),
                 constants.data_dir,
                 "styles",
                 "mesh_pdf_style.qml",
             )
-            mesh_lyr.loadNamedStyle(qml_file)
+            ranked_hazard.loadNamedStyle(qml_file)
+            mesh_style = QgsMapLayerStyle()
+            mesh_style.readFromLayer(ranked_hazard)
+            mesh_style_xml = mesh_style.xmlData()
 
-            # calculate total hazard score
-            ranked_hazard = self._total_hazard_score(mesh_lyr)
+            def export_page(filename, hazard_name=""):
+                self._export_pdf(filename, hazard_name, mesh_layer=mesh_lyr, mesh_style=mesh_style_xml)
 
             # export mesh as shapefile
             # set file prefix
@@ -352,45 +370,45 @@ class PDFExporter:
             if self.main.checkBox_hmg01.isChecked():
                 miss_lyrs = set_hmg01_ans_refuge(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG01_ans.pdf")
+                export_page(f"{file_prefix}_HMG01_ans.pdf")
 
             # HMG02_base : gsi standard
             if self.main.checkBox_hmg02.isChecked():
                 set_hmg02_base(gsi_std_lyr)
-                self._export_pdf(f"{file_prefix}_HMG02_base.pdf")
+                export_page(f"{file_prefix}_HMG02_base.pdf")
 
             # HMG02_base2: gsi standard and hillshade
             if self.main.checkBox_hmg02b.isChecked():
                 set_hmg02_base_hillshade(gsi_std_lyr, gsi_hillshade_lyr)
-                self._export_pdf(f"{file_prefix}_HMG02_base2.pdf")
+                export_page(f"{file_prefix}_HMG02_base2.pdf")
 
             # HMG03_tile: gsi_standard, turn off mesh id label
             if self.main.checkBox_hmg03.isChecked():
                 set_hmg03_tile(gsi_std_lyr)
-                self._export_pdf(f"{file_prefix}_HMG03_tile.pdf")
+                export_page(f"{file_prefix}_HMG03_tile.pdf")
 
             # HMG04_use: Landuse symbol gsi_standard 50%, redisplay mesh_id
             if self.main.checkBox_hmg04.isChecked():
                 miss_lyrs = set_hmg04_landuse(gsi_std_lyr)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG04_use.pdf")
+                export_page(f"{file_prefix}_HMG04_use.pdf")
 
             # HMG05_elev: standard map with a colored elevation overlay
             if self.main.checkBox_hmg05.isChecked():
                 set_hmg05_elev(gsi_std_lyr, gsi_relief_lyr)
-                self._export_pdf(f"{file_prefix}_HMG05_elev.pdf")
+                export_page(f"{file_prefix}_HMG05_elev.pdf")
 
             # HMG06_g04: slope symbol & score, gsi_standard 50%
             if self.main.checkBox_hmg06.isChecked():
                 miss_lyrs = set_hmg06_slope(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG06_g04.pdf", constants.field_slope)
+                export_page(f"{file_prefix}_HMG06_g04.pdf", constants.field_slope)
 
             # HMG07_b01: quake symbol & score, gsi_standard 50%
             if self.main.checkBox_hmg07.isChecked():
                 miss_lyrs = set_hmg07_earthquake(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(
+                export_page(
                     f"{file_prefix}_HMG07_b01.pdf", constants.field_earthquake
                 )
 
@@ -398,7 +416,7 @@ class PDFExporter:
             if self.main.checkBox_hmg08.isChecked():
                 miss_lyrs = set_hmg08_tornado(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(
+                export_page(
                     f"{file_prefix}_HMG08_a30.pdf", constants.field_tornado
                 )
 
@@ -406,13 +424,13 @@ class PDFExporter:
             if self.main.checkBox_hmg09.isChecked():
                 miss_lyrs = set_hmg09_flood(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG09_a31.pdf", constants.field_kozui)
+                export_page(f"{file_prefix}_HMG09_a31.pdf", constants.field_kozui)
 
             # HMG10_a33 : sediment symbol & score, gsi_standard 50%
             if self.main.checkBox_hmg10.isChecked():
                 miss_lyrs = set_hmg10_sediments(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(
+                export_page(
                     f"{file_prefix}_HMG10_a33.pdf", constants.field_sediments
                 )
 
@@ -431,13 +449,13 @@ class PDFExporter:
                     gsi_std_lyr, label_mesh_score, hmg11_field
                 )
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG11_a40.pdf", hmg11_field)
+                export_page(f"{file_prefix}_HMG11_a40.pdf", hmg11_field)
 
             # HMG12_a46 (OPTION): landslip symbol & score, gsi_standard 50%
             if self.main.checkBox_hmg12.isChecked():
                 miss_lyrs = set_hmg12_landslip(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(
+                export_page(
                     f"{file_prefix}_HMG12_a46.pdf", constants.field_jisuberi
                 )
 
@@ -445,7 +463,7 @@ class PDFExporter:
             if self.main.checkBox_hmg13.isChecked():
                 miss_lyrs = set_hmg13_disaster(gsi_std_lyr, label_mesh_score)
                 missing_layers.extend(miss_lyrs)
-                self._export_pdf(f"{file_prefix}_HMG13_a48.pdf", constants.field_saigai)
+                export_page(f"{file_prefix}_HMG13_a48.pdf", constants.field_saigai)
 
             # Last make label score to hazard
             label_pt_mesh(label_mesh_score, f'"{constants.field_hazard_score}"', "red")
@@ -466,25 +484,50 @@ class PDFExporter:
             )
             return
 
-    def _export_pdf(self, pdf_file_name: str, hazard_name="") -> None:
-        """Export pdf from a template layout.
-        input :
-        - pdf_name : raw PDF file name
-        - hazard_name (optional) : add to map if specified
-        output:
-        - No variable, but PDF file
-        """
+    def _pdf_frame(self, mesh_layer):
+        project = QgsProject.instance()
+        frames = project.mapLayersByName("waku")
+        if mesh_layer is None:
+            if len(frames) != 1:
+                raise ValueError("盤面の枠を特定できません。")
+            return frames[0].crs(), frames[0].extent()
+
+        extent = mesh_layer.extent()
+        frame_id = mesh_layer.customProperty(HMG_FRAME_ID, "")
+        frame = project.mapLayer(frame_id) if frame_id else None
+        if frame is None and mesh_layer.name() == "mesh_score" and len(frames) == 1:
+            # Recognize older projects with a single conventional board and frame.
+            if len(project.mapLayersByName("mesh_score")) == 1:
+                frame = frames[0]
+        if frame is not None and frame.isValid() and not frame.extent().isEmpty():
+            transform = QgsCoordinateTransform(mesh_layer.crs(), frame.crs(), project)
+            if frame.extent().contains(transform.transformBoundingBox(extent)):
+                return frame.crs(), frame.extent()
+        return mesh_layer.crs(), extent
+
+    @staticmethod
+    def _pdf_map_layers(project, mesh_layer):
+        tree = project.layerTreeRoot()
+        order = tree.customLayerOrder() if tree.hasCustomLayerOrder() else tree.layerOrder()
+        layers = []
+        for layer in order:
+            if layer.id() == mesh_layer.id() or layer.name() == "mesh_score":
+                if mesh_layer not in layers:
+                    layers.append(mesh_layer)
+            else:
+                node = tree.findLayer(layer.id())
+                if node is not None and node.isVisible():
+                    layers.append(layer)
+        if mesh_layer not in layers:
+            layers.insert(0, mesh_layer)
+        return layers
+
+    def _export_pdf(self, pdf_file_name: str, hazard_name="", *, mesh_layer=None, mesh_style=None) -> None:
+        """Export one page with the selected board's geometry and frame."""
         self._apply_background_style()
         project = QgsProject.instance()
-
-        if QgsProject.instance().mapLayersByName("waku"):
-            waku_lyr = QgsProject.instance().mapLayersByName("waku")[0]
-        else:
-            error_message = "「waku」レイヤが足りません。"
-            QMessageBox.information(None, "エラー", error_message)
-            return
-        # determine landscape or portrait from waku
-        orientation = get_layer_orientation(waku_lyr)
+        frame_crs, frame_extent = self._pdf_frame(mesh_layer)
+        orientation = "landscape" if frame_extent.width() >= frame_extent.height() else "portrait"
         layout_template_path = os.path.join(
             os.path.dirname(__file__),
             constants.data_dir,
@@ -506,10 +549,15 @@ class PDFExporter:
         project.layoutManager().addLayout(composition)
         layout = manager.layoutByName(template_name)
 
-        # The frame extent is expressed in the frame layer's CRS.
         map_item = layout.itemById("tcg_map")
-        map_item.setCrs(waku_lyr.crs())
-        map_item.zoomToExtent(waku_lyr.extent())
+        map_item.setCrs(frame_crs)
+        map_item.zoomToExtent(frame_extent)
+        if mesh_layer is not None:
+            map_item.setLayers(self._pdf_map_layers(project, mesh_layer))
+            map_item.setKeepLayerSet(True)
+            if mesh_style:
+                map_item.setKeepLayerStyles(True)
+                map_item.setLayerStyleOverrides({mesh_layer.id(): mesh_style})
 
         # retrieve text object and set text
         txt_title_item = layout.itemById("map_title")
@@ -528,7 +576,8 @@ class PDFExporter:
             self.main.pdf_folder.filePath(),
             pdf_file_name,
         )
-        exporter.exportToPdf(pdf_path, QgsLayoutExporter.PdfExportSettings())
+        if exporter.exportToPdf(pdf_path, QgsLayoutExporter.PdfExportSettings()) != QgsLayoutExporter.Success:
+            raise OutputValidationError(f"PDFを保存できませんでした。\n{pdf_path}")
 
     def _apply_background_style(self):
         """QGIS画面とPDFで背景地図の濃さを一致させる。"""
