@@ -6,17 +6,18 @@ from zipfile import ZipFile
 
 from osgeo import gdal
 
+from converter.flood_import import import_flood_files
 from converter.import_history import import_history, record_import, write_history_csv
 from converter.tsunami_import import import_tsunami_files
 from converter.vector_import import translate_to_gpkg
 
 
-def _polygon(x):
+def _polygon(x, properties=None):
     return json.dumps({
         "type": "FeatureCollection",
         "features": [{
             "type": "Feature",
-            "properties": {"A40_003": "0.5m未満"},
+            "properties": {"A40_003": "0.5m未満"} if properties is None else properties,
             "geometry": {"type": "Polygon", "coordinates": [
                 [[x, 35], [x + 0.01, 35], [x + 0.01, 35.01], [x, 35]]
             ]},
@@ -28,6 +29,28 @@ def _count(path):
     with gdal.OpenEx(str(path), gdal.OF_VECTOR) as dataset:
         assert dataset.GetLayerCount() == 1
         return dataset.GetLayerByName(path.stem).GetFeatureCount()
+
+
+def test_flood_river_delivery_metadata(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    master = tmp_path / "a31_flood.gpkg"
+
+    with ZipFile(source / "A31a-25_19_20_GEOJSON.zip", "w") as archive:
+        archive.writestr(
+            r"20_maximum\A31a-20-25_19_8303080323_20.geojson", _polygon(138, {"A31a_205": 1}),
+        )
+    (source / "A31a-10-25_19_8303080323_20.geojson").write_text(_polygon(139, {"A31a_105": 1}))
+    (source / "A31-20_14.geojson").write_text(_polygon(140, {"A31_001": 11}))
+
+    result = import_flood_files(source, master)
+    assert (result.imported, result.skipped, result.errors) == (3, 0, []), result
+    rows = import_history(tmp_path)
+    assert sorted(row[1:4] for row in rows) == [
+        ("国土数値情報", "山梨県（19）", 2025),
+        ("国土数値情報", "山梨県（19）", 2025),
+        ("国土数値情報", "神奈川県（14）", 2020),
+    ]
 
 
 def test_history_keeps_legacy_and_skips_renamed_content(tmp_path):

@@ -16,6 +16,15 @@ from converter.vector_import import append_in_transaction, translate_to_gpkg
 from hmg_utils import extract_sjis_zip
 
 
+_PREFECTURES = (
+    "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県", "茨城県", "栃木県", "群馬県",
+    "埼玉県", "千葉県", "東京都", "神奈川県", "新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県",
+    "岐阜県", "静岡県", "愛知県", "三重県", "滋賀県", "京都府", "大阪府", "兵庫県", "奈良県", "和歌山県",
+    "鳥取県", "島根県", "岡山県", "広島県", "山口県", "徳島県", "香川県", "愛媛県", "高知県", "福岡県",
+    "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県",
+)
+
+
 @dataclass
 class ImportSource:
     path: Path
@@ -37,19 +46,31 @@ class ImportResult:
 
 def _metadata(path, archive):
     for name in (path.name, archive):
+        # Some official ZIPs store Windows-style paths even when extracted on macOS.
+        name = name.rsplit("\\", 1)[-1]
+        # River files put the inundation category before the year, unlike the ZIP name.
         match = re.match(
-            r"^(A(?:31[a-z]?|33|40|46|48|49)|L03-b|G04-d)[-_](\d{4}|\d{2})(?=[_.-]|$)"
-            r"(?:[_-](\d{2,4})(?!\d))?",
+            r"^(A31a)-\d{2}-(\d{4}|\d{2})_(\d{2})(?=_[a-z0-9]{10}_\d{2}\.)",
             name, re.IGNORECASE,
         )
+        if match is None:
+            match = re.match(
+                r"^(A(?:31[a-z]?|33|40|46|48|49)|L03-b|G04-d)[-_](\d{4}|\d{2})(?=[_.-]|$)"
+                r"(?:[_-](\d{2,4})(?!\d))?",
+                name, re.IGNORECASE,
+            )
         if match:
             product, year, region = match.groups()
+            product = product.upper()
             region = region or ""
             if len(year) == 2:
                 year = int(year) + (1900 if int(year) >= 70 else 2000)
-            if len(region) == 2 and 1 <= int(region) <= 47:
-                scope = f"都道府県コード {region}"
-            elif len(region) == 4 and product.upper() in ("L03-B", "G04-D"):
+            if len(region) == 2 and 1 <= int(region) <= len(_PREFECTURES):
+                if product in ("A31", "A31A"):
+                    scope = f"{_PREFECTURES[int(region) - 1]}（{region}）"
+                else:
+                    scope = f"都道府県コード {region}"
+            elif len(region) == 4 and product in ("L03-B", "G04-D"):
                 scope = f"1次メッシュ {region}"
             else:
                 scope = ""
