@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 from qgis.PyQt.QtCore import QMetaType
@@ -222,6 +223,21 @@ def _validate_game_output(path: str, expected_count: int) -> None:
         raise OutputValidationError("ゲーム用GeoJSONのメッシュ数が一致しません")
 
 
+def processing_gpkg_path(output_directory: str, file_prefix: str) -> str:
+    return os.path.join(output_directory, f"{safe_file_prefix(file_prefix)}_hmg_analysis.gpkg")
+
+
+def write_processing_gpkg(source: QgsVectorLayer, path: str) -> None:
+    """Write the scored mesh and replace an existing output only after a successful write."""
+    _validate_processing_source(source)
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as staging:
+        temporary_path = os.path.join(staging, os.path.basename(path))
+        _write_layer(source, temporary_path, "GPKG", "mesh_score")
+        os.replace(temporary_path, path)
+
+
 def export_processing_data(
     source: QgsVectorLayer, output_directory: str, file_prefix: str, rank_fields,
 ) -> str:
@@ -229,13 +245,12 @@ def export_processing_data(
     _validate_processing_source(source)
     if not output_directory:
         raise OutputValidationError("出力先フォルダーを指定してください")
-    os.makedirs(output_directory, exist_ok=True)
-    path = os.path.join(output_directory, f"{safe_file_prefix(file_prefix)}_hmg_analysis.gpkg")
+    path = processing_gpkg_path(output_directory, file_prefix)
     try:
         ordinary = ordinary_scoring_layer(source, rank_fields)
     except LayerScoringError as error:
         raise OutputValidationError(str(error)) from error
-    _write_layer(ordinary, path, "GPKG", "mesh_score")
+    write_processing_gpkg(ordinary, path)
     return path
 
 
@@ -249,13 +264,16 @@ def export_game_data(
     _validate_source(source)
     if not output_directory:
         raise OutputValidationError("出力先フォルダーを指定してください")
-    os.makedirs(output_directory, exist_ok=True)
     prefix = safe_file_prefix(file_prefix)
-    processing_path = os.path.join(output_directory, f"{prefix}_hmg_analysis.gpkg")
+    processing_path = processing_gpkg_path(output_directory, prefix)
     game_path = os.path.join(output_directory, f"{prefix}_saigaiboueitai.geojson")
 
     game_layer = _make_game_layer(source)
-    _write_layer(source, processing_path, "GPKG", "mesh_score")
-    _write_layer(game_layer, game_path, "GeoJSON")
-    _validate_game_output(game_path, source.featureCount())
+    os.makedirs(output_directory, exist_ok=True)
+    with TemporaryDirectory(dir=output_directory) as staging:
+        staged_game_path = os.path.join(staging, os.path.basename(game_path))
+        _write_layer(game_layer, staged_game_path, "GeoJSON")
+        _validate_game_output(staged_game_path, source.featureCount())
+        write_processing_gpkg(source, processing_path)
+        os.replace(staged_game_path, game_path)
     return ExportResult(processing_path, game_path, source.featureCount())

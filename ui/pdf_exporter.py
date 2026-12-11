@@ -5,8 +5,7 @@ from qgis.core import (
     QgsPrintLayout,
     QgsReadWriteContext,
     QgsLayoutExporter,
-    QgsVectorFileWriter,
-    QgsCoordinateReferenceSystem,
+    QgsFeatureRequest,
     QgsCoordinateTransform,
     QgsMapLayerStyle,
 )
@@ -17,8 +16,9 @@ from qgis.PyQt.QtGui import QPainter
 from qgis.utils import iface
 
 import os
+from tempfile import TemporaryDirectory
+
 import processing
-import datetime
 import constants
 
 from converter.hmg2pdf import (
@@ -50,10 +50,17 @@ from hmg_utils import (
 from output.game_data_exporter import (
     OutputValidationError,
     export_game_data,
-    export_processing_data,
+    processing_gpkg_path,
+    safe_file_prefix,
+    write_processing_gpkg,
 )
 from scoring.qgis_layer import GAME_SCORES_STALE, calculate_hazard_total, ordinary_scoring_layer
 
+
+_DEFAULT_PDF_PAGES = (
+    "hmg01", "hmg02", "hmg02b", "hmg03", "hmg04",
+    "hmg05", "hmg06", "hmg09", "hmg10", "hmg11",
+)
 
 _HAZARD_PAGE_FIELDS = {
     "hmg06": constants.field_slope,
@@ -83,19 +90,7 @@ class PDFExporter:
         self._update_output_target()
 
         # set default checkbox
-        default_pdf_to_exports = [
-            "hmg01",
-            "hmg02",
-            "hmg02b",
-            "hmg03",
-            "hmg04",
-            "hmg05",
-            "hmg06",
-            "hmg09",
-            "hmg10",
-            "hmg11",
-        ]
-        for pdf_to_export in default_pdf_to_exports:
+        for pdf_to_export in _DEFAULT_PDF_PAGES:
             checkbox = getattr(self.main, f"checkBox_{pdf_to_export}")
             checkbox.setChecked(True)
 
@@ -117,7 +112,17 @@ class PDFExporter:
         self.main.radioButton_hmg11_tsunami.setChecked(True)
         self.main.radioButton_hmg11_tsunami.hide()
         self.main.radioButton_hmg11_surge.hide()
-        self.main.radioButton_hmg11_tsunami.toggled.connect(self._update_coastal_page_name)
+        self.hazard_page_labels = {}
+        self.hazard_page_preferences = {}
+        for page in (*_HAZARD_PAGE_FIELDS, "hmg11"):
+            checkbox = getattr(self.main, f"checkBox_{page}")
+            self.hazard_page_labels[page] = checkbox.text()
+            self.hazard_page_preferences[page] = checkbox.isChecked()
+            checkbox.toggled.connect(
+                lambda checked, page=page: self._remember_hazard_selection(page, checked)
+            )
+        layer_picker.layerChanged.connect(self._on_output_layer_changed)
+        self._on_output_layer_changed(self._selected_output_layer())
 
         # set default copyright
         self.main.pdf_map_copyright.setText(
@@ -126,8 +131,45 @@ class PDFExporter:
         self.main.label_pdffolder.setText("出力先")
         self.main.label_maptitle.setText("出力名・PDFタイトル")
 
-    def _update_coastal_page_name(self, tsunami):
-        self.main.checkBox_hmg11.setText("津波" if tsunami else "高潮")
+    def _remember_hazard_selection(self, page, checked):
+        checkbox = getattr(self.main, f"checkBox_{page}")
+        if checkbox.isEnabled():
+            self.hazard_page_preferences[page] = checked
+
+    def _on_output_layer_changed(self, layer):
+        fields = set(layer.fields().names()) if layer is not None else set()
+        tsunami = constants.field_tsunami
+        use_legacy_surge = (
+            f"t_{constants.field_surge}" in fields
+            and tsunami not in fields
+            and f"t_{tsunami}" not in fields
+        )
+        self.main.radioButton_hmg11_surge.setChecked(use_legacy_surge)
+        self.main.radioButton_hmg11_tsunami.setChecked(not use_legacy_surge)
+        self._update_hazard_pages(fields)
+
+    def _update_hazard_pages(self, fields):
+        legacy_surge = self.main.radioButton_hmg11_surge.isChecked()
+        coastal_field = constants.field_surge if legacy_surge else constants.field_tsunami
+        linked_checks = self.main.hmg_data_classifier.ordinary_hazard_checks
+        for page, field in (*_HAZARD_PAGE_FIELDS.items(), ("hmg11", coastal_field)):
+            linked_check = linked_checks.get(page)
+            # Active hazards can be selected before their first point calculation.
+            available = f"t_{field}" in fields or (
+                linked_check is not None and not (page == "hmg11" and legacy_surge)
+                and field in fields
+            )
+            checkbox = getattr(self.main, f"checkBox_{page}")
+            label = self.hazard_page_labels[page]
+            if page == "hmg11" and legacy_surge:
+                label = "高潮"
+            text = label if available else f"{label}（データなし）"
+            checkbox.setText(text)
+            checkbox.setEnabled(available)
+            checkbox.setChecked(available and self.hazard_page_preferences[page])
+            if linked_check is not None:
+                linked_check.setText(text)
+                linked_check.setEnabled(available)
 
     def _find_layout_containing(self, layout, widget):
         for index in range(layout.count()):
@@ -147,7 +189,7 @@ class PDFExporter:
         )
         if button_layout is None:
             return
-        self.export_data_button = QPushButton("処理データを出力", self.main)
+        self.export_data_button = QPushButton("ゲームデータを出力", self.main)
         self.export_data_button.setObjectName("pushButton_export_game_data")
         self.export_data_button.clicked.connect(self._on_export_data_clicked)
         game_mode = self.main.hmg_data_classifier.game_mode
@@ -157,7 +199,7 @@ class PDFExporter:
             button_layout.indexOf(self.main.pushButton_export_pdf),
             self.export_data_button,
         )
-        self.main.pushButton_export_pdf.setText("PDFを出力")
+        self.main.pushButton_export_pdf.setText("PDF・処理データを出力")
 
     def _selected_output_layer(self):
         layer = self.main.mesh_score_layer_combobox.currentLayer()
@@ -172,41 +214,55 @@ class PDFExporter:
         self.main.pushButton_total_hazard.setText(
             "ゲーム用総合得点を表示" if game_mode else "総合点を再集計"
         )
-        self.export_data_button.setText("処理データ・ゲームデータを出力" if game_mode else "処理データを出力")
+        self.export_data_button.setVisible(game_mode)
         for button in (self.main.pushButton_total_hazard, self.export_data_button):
             button.setMinimumWidth(button.sizeHint().width())
 
+    def _confirm_processing_overwrite(self, path):
+        if not os.path.lexists(path):
+            return True
+        return QMessageBox.question(
+            self.main,
+            "処理用GeoPackageの上書き",
+            f"同名の処理用GeoPackageがあります。上書きしますか？\n{path}",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        ) == QMessageBox.Yes
+
     def _on_export_data_clicked(self):
-        game_mode = self.main.hmg_data_classifier.game_mode.isChecked()
+        if not self.main.hmg_data_classifier.game_mode.isChecked():
+            return
         layer = self._selected_output_layer()
         if layer is None:
             QMessageBox.information(
-                None, "エラー", "点数を計算したメッシュレイヤを選択してください。"
+                self.main, "エラー", "点数を計算したメッシュレイヤを選択してください。"
             )
             return
-        if game_mode and layer.customProperty(GAME_SCORES_STALE, False):
+        if "HZD" not in layer.fields().names() or layer.customProperty(GAME_SCORES_STALE, False):
             QMessageBox.information(
-                None, "エラー", "サイガイ防衛隊を選び、点数を再計算してから出力してください。"
+                self.main, "エラー", "サイガイ防衛隊用の点数を計算／再計算してから出力してください。",
             )
             return
-        try:
-            directory = self.main.pdf_folder.filePath()
-            title = self.main.pdf_map_title.text()
-            if game_mode:
-                result = export_game_data(layer, directory, title)
-                message = (
-                    f"{result.feature_count}メッシュを出力しました。\n\n"
-                    f"処理用:\n{result.processing_gpkg_path}\n\n"
-                    f"サイガイ防衛隊用:\n{result.game_geojson_path}"
-                )
-            else:
-                path = export_processing_data(layer, directory, title, self.selected_rank_fields())
-                message = f"処理用GeoPackageを出力しました。\n{path}"
-        except OutputValidationError as error:
-            QMessageBox.information(None, "エラー", str(error))
+        directory = self.main.pdf_folder.filePath()
+        if not directory:
+            QMessageBox.information(self.main, "エラー", "出力先を指定してください。")
+            return
+        prefix = safe_file_prefix(self.main.pdf_map_title.text())
+        if not self._confirm_processing_overwrite(processing_gpkg_path(directory, prefix)):
             return
 
-        QMessageBox.information(None, "完了", message)
+        try:
+            result = export_game_data(layer, directory, prefix)
+        except (OutputValidationError, OSError) as error:
+            QMessageBox.information(self.main, "エラー", str(error))
+            return
+
+        message = (
+            f"{result.feature_count}メッシュを出力しました。\n\n"
+            f"処理用GeoPackage\n{result.processing_gpkg_path}\n\n"
+            f"サイガイ防衛隊用GeoJSON\n{result.game_geojson_path}"
+        )
+        QMessageBox.information(self.main, "完了", message)
 
     def _on_total_hazard_clicked(self):
         mesh_lyr = self._selected_output_layer()
@@ -256,8 +312,8 @@ class PDFExporter:
             return
 
     def _on_export_pdf_clicked(self):
-        # check parameters
-        if not self.main.pdf_folder.filePath():
+        directory = self.main.pdf_folder.filePath()
+        if not directory:
             error_message = "エラーが発生しました。\n\n"
             error_message += "出力先を指定してください。"
             QMessageBox.information(None, "エラー", error_message)
@@ -277,214 +333,214 @@ class PDFExporter:
             QMessageBox.information(None, "エラー", error_message)
             return
 
-        # List of missing layers to message at the end of process
-        missing_layers = []
+        if not any(
+            getattr(self.main, f"checkBox_{page}").isChecked()
+            for page in (*_DEFAULT_PDF_PAGES, *_HAZARD_PAGE_FIELDS)
+        ):
+            QMessageBox.information(self.main, "PDF・処理データ出力", "PDFに出す図面を1つ以上選んでください。")
+            return
+
+        file_prefix = safe_file_prefix(self.main.pdf_map_title.text())
+        gpkg_path = processing_gpkg_path(directory, file_prefix)
+        if not self._confirm_processing_overwrite(gpkg_path):
+            return
 
         try:
-            ranked_hazard = self._total_hazard_score(mesh_lyr)
-
-            # Apply the PDF grid style only in the print layout.
-            qml_file = os.path.join(
-                os.path.dirname(__file__),
-                constants.data_dir,
-                "styles",
-                "mesh_pdf_style.qml",
+            keep_game_fields = (
+                self.main.hmg_data_classifier.game_mode.isChecked()
+                and not mesh_lyr.customProperty(GAME_SCORES_STALE, False)
             )
-            ranked_hazard.loadNamedStyle(qml_file)
-            mesh_style = QgsMapLayerStyle()
-            mesh_style.readFromLayer(ranked_hazard)
-            mesh_style_xml = mesh_style.xmlData()
-
-            def export_page(filename, hazard_name=""):
-                self._export_pdf(filename, hazard_name, mesh_layer=mesh_lyr, mesh_style=mesh_style_xml)
-
-            # export mesh as shapefile
-            # set file prefix
-            file_prefix = self.main.pdf_map_title.text()
-
-            if self.main.pdf_map_title.text() == "":
-                # set timestamp as prefix if no pdf title
-                timestamp = datetime.datetime.now()
-                file_prefix = timestamp.strftime("%Y%m%d%H%M%S")
-
-            shp_file_name = f"{file_prefix}_HMG_hazard_score.shp"
-
-            shp_path = os.path.join(
-                self.main.pdf_folder.filePath(),
-                shp_file_name,
-            )
-            QgsVectorFileWriter.writeAsVectorFormat(
-                ranked_hazard,
-                shp_path,
-                "UTF-8",
-                QgsCoordinateReferenceSystem("epsg:3857"),
-                "ESRI Shapefile",
-            )
-
-            # create hazard score point layer from mesh centroid
-            hazard_lyr = processing.run(
-                "native:pointonsurface",
-                {
-                    "INPUT": ranked_hazard,
-                    "ALL_PARTS": False,
-                    "OUTPUT": "TEMPORARY_OUTPUT",
-                },
-            )["OUTPUT"]
-
-            # remove layer if already exists
-            remove_layer("hazard_score")
-            add_to_map(hazard_lyr, "hazard_score")
-
-            # make labels
-            # label Mesh ID
-            label_mesh_id = self._make_label_mesh_id(ranked_hazard)
-
-            # label score
-            label_mesh_score = self._make_label_mesh_score(ranked_hazard, label_mesh_id)
-
-            # import basemaps
-
-            # basemap: gsi standard
-            # remove layer if already exists
-            remove_layer("basemap_standard")
-            gsi_std_lyr = add_xyz_basemap_layer(
-                "https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png",
-                "basemap_standard",
-            )
-
-            # basemap: gsi coloured elevation
-            remove_layer("basemap_relief")
-            gsi_relief_lyr = add_xyz_basemap_layer(
-                "https://cyberjapandata.gsi.go.jp/xyz/relief/{z}/{x}/{y}.png",
-                "basemap_relief",
-            )
-
-            # basemap: gsi hillshade
-            remove_layer("basemap_hillshade")
-            gsi_hillshade_lyr = add_xyz_basemap_layer(
-                "https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png",
-                "basemap_hillshade",
-            )
-            configure_hmg_layer_tree()
-
-            # HMG01_ans : gsi standard only,
-            # refuge score colors&count, total hazard score
-            if self.main.checkBox_hmg01.isChecked():
-                miss_lyrs = set_hmg01_ans_refuge(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG01_ans.pdf")
-
-            # HMG02_base : gsi standard
-            if self.main.checkBox_hmg02.isChecked():
-                set_hmg02_base(gsi_std_lyr)
-                export_page(f"{file_prefix}_HMG02_base.pdf")
-
-            # HMG02_base2: gsi standard and hillshade
-            if self.main.checkBox_hmg02b.isChecked():
-                set_hmg02_base_hillshade(gsi_std_lyr, gsi_hillshade_lyr)
-                export_page(f"{file_prefix}_HMG02_base2.pdf")
-
-            # HMG03_tile: gsi_standard, turn off mesh id label
-            if self.main.checkBox_hmg03.isChecked():
-                set_hmg03_tile(gsi_std_lyr)
-                export_page(f"{file_prefix}_HMG03_tile.pdf")
-
-            # HMG04_use: Landuse symbol gsi_standard 50%, redisplay mesh_id
-            if self.main.checkBox_hmg04.isChecked():
-                miss_lyrs = set_hmg04_landuse(gsi_std_lyr)
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG04_use.pdf")
-
-            # HMG05_elev: standard map with a colored elevation overlay
-            if self.main.checkBox_hmg05.isChecked():
-                set_hmg05_elev(gsi_std_lyr, gsi_relief_lyr)
-                export_page(f"{file_prefix}_HMG05_elev.pdf")
-
-            # HMG06_g04: slope symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg06.isChecked():
-                miss_lyrs = set_hmg06_slope(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG06_g04.pdf", constants.field_slope)
-
-            # HMG07_b01: quake symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg07.isChecked():
-                miss_lyrs = set_hmg07_earthquake(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(
-                    f"{file_prefix}_HMG07_b01.pdf", constants.field_earthquake
+            ranked_hazard = self._total_hazard_score(mesh_lyr, keep_game_fields=keep_game_fields)
+            os.makedirs(directory, exist_ok=True)
+            with TemporaryDirectory(dir=directory) as staging:
+                pages, missing_layers = self._export_selected_pdf_pages(
+                    mesh_lyr, ranked_hazard, file_prefix, staging,
                 )
-
-            # HMG08_a30 (OPTION): tornado symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg08.isChecked():
-                miss_lyrs = set_hmg08_tornado(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(
-                    f"{file_prefix}_HMG08_a30.pdf", constants.field_tornado
-                )
-
-            # HMG09_a31 : flood symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg09.isChecked():
-                miss_lyrs = set_hmg09_flood(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG09_a31.pdf", constants.field_kozui)
-
-            # HMG10_a33 : sediment symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg10.isChecked():
-                miss_lyrs = set_hmg10_sediments(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(
-                    f"{file_prefix}_HMG10_a33.pdf", constants.field_sediments
-                )
-
-            # HMG11_a40 : tsunami OR surge symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg11.isChecked():
-                if self.main.radioButton_hmg11_tsunami.isChecked():
-                    hmg11_field = constants.field_tsunami
-                elif self.main.radioButton_hmg11_surge.isChecked():
-                    hmg11_field = constants.field_surge
-                else:
-                    error_message = "HMG11_a31の対象カラムが指定していません。\n"
-                    error_message += "津波を指定します。"
-                    QMessageBox.information(None, "エラー", error_message)
-
-                miss_lyrs = set_hmg11_tsunami(
-                    gsi_std_lyr, label_mesh_score, hmg11_field
-                )
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG11_a40.pdf", hmg11_field)
-
-            # HMG12_a46 (OPTION): landslip symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg12.isChecked():
-                miss_lyrs = set_hmg12_landslip(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(
-                    f"{file_prefix}_HMG12_a46.pdf", constants.field_jisuberi
-                )
-
-            # HMG13_a48 (OPTION): disaster symbol & score, gsi_standard 50%
-            if self.main.checkBox_hmg13.isChecked():
-                miss_lyrs = set_hmg13_disaster(gsi_std_lyr, label_mesh_score)
-                missing_layers.extend(miss_lyrs)
-                export_page(f"{file_prefix}_HMG13_a48.pdf", constants.field_saigai)
-
-            # Last make label score to hazard
-            label_pt_mesh(label_mesh_score, f'"{constants.field_hazard_score}"', "red")
-
-            # End process message
-            message = "PDFの出力が完了しました。\n"
-            if len(missing_layers) > 0:
-                message += "\n以下のレイヤが足りないため、PDFに含まれません。\n"
-                message += "\n".join(missing_layers)
-
-            QMessageBox.information(None, "完了", message)
-
-        except Exception as e:
-            QMessageBox.information(
-                None,
-                "エラー",
-                f"エラーが発生しました：\n{e}",
-            )
+                write_processing_gpkg(ranked_hazard, gpkg_path)
+                for filename in pages:
+                    os.replace(os.path.join(staging, filename), os.path.join(directory, filename))
+        except Exception as error:
+            QMessageBox.information(self.main, "エラー", f"出力できませんでした。\n{error}")
             return
+
+        message = f"PDF（{len(pages)}枚）と処理用GeoPackageを出力しました。\n{gpkg_path}"
+        if missing_layers:
+            message += "\n\n以下のレイヤーがないため、PDFに含まれません。\n"
+            message += "\n".join(missing_layers)
+        QMessageBox.information(self.main, "完了", message)
+
+    def _export_selected_pdf_pages(self, mesh_lyr, ranked_hazard, file_prefix, directory):
+        missing_layers = []
+        exported_pages = []
+        # Apply the PDF grid style only in the print layout.
+        qml_file = os.path.join(
+            os.path.dirname(__file__),
+            constants.data_dir,
+            "styles",
+            "mesh_pdf_style.qml",
+        )
+        ranked_hazard.loadNamedStyle(qml_file)
+        mesh_style = QgsMapLayerStyle()
+        mesh_style.readFromLayer(ranked_hazard)
+        mesh_style_xml = mesh_style.xmlData()
+
+        def export_page(filename, hazard_name=""):
+            self._export_pdf(
+                filename, hazard_name, mesh_layer=mesh_lyr, mesh_style=mesh_style_xml,
+                output_directory=directory,
+            )
+            exported_pages.append(filename)
+
+        # create hazard score point layer from mesh centroid
+        hazard_lyr = processing.run(
+            "native:pointonsurface",
+            {
+                "INPUT": ranked_hazard,
+                "ALL_PARTS": False,
+                "OUTPUT": "TEMPORARY_OUTPUT",
+            },
+        )["OUTPUT"]
+
+        # remove layer if already exists
+        remove_layer("hazard_score")
+        add_to_map(hazard_lyr, "hazard_score")
+
+        # make labels
+        # label Mesh ID
+        label_mesh_id = self._make_label_mesh_id(ranked_hazard)
+
+        # label score
+        label_mesh_score = self._make_label_mesh_score(ranked_hazard, label_mesh_id)
+
+        # import basemaps
+
+        # basemap: gsi standard
+        # remove layer if already exists
+        remove_layer("basemap_standard")
+        gsi_std_lyr = add_xyz_basemap_layer(
+            "https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png",
+            "basemap_standard",
+        )
+
+        # basemap: gsi coloured elevation
+        remove_layer("basemap_relief")
+        gsi_relief_lyr = add_xyz_basemap_layer(
+            "https://cyberjapandata.gsi.go.jp/xyz/relief/{z}/{x}/{y}.png",
+            "basemap_relief",
+        )
+
+        # basemap: gsi hillshade
+        remove_layer("basemap_hillshade")
+        gsi_hillshade_lyr = add_xyz_basemap_layer(
+            "https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png",
+            "basemap_hillshade",
+        )
+        configure_hmg_layer_tree()
+
+        # HMG01_ans : gsi standard only,
+        # refuge score colors&count, total hazard score
+        if self.main.checkBox_hmg01.isChecked():
+            miss_lyrs = set_hmg01_ans_refuge(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG01_ans.pdf")
+
+        # HMG02_base : gsi standard
+        if self.main.checkBox_hmg02.isChecked():
+            set_hmg02_base(gsi_std_lyr)
+            export_page(f"{file_prefix}_HMG02_base.pdf")
+
+        # HMG02_base2: gsi standard and hillshade
+        if self.main.checkBox_hmg02b.isChecked():
+            set_hmg02_base_hillshade(gsi_std_lyr, gsi_hillshade_lyr)
+            export_page(f"{file_prefix}_HMG02_base2.pdf")
+
+        # HMG03_tile: gsi_standard, turn off mesh id label
+        if self.main.checkBox_hmg03.isChecked():
+            set_hmg03_tile(gsi_std_lyr)
+            export_page(f"{file_prefix}_HMG03_tile.pdf")
+
+        # HMG04_use: Landuse symbol gsi_standard 50%, redisplay mesh_id
+        if self.main.checkBox_hmg04.isChecked():
+            miss_lyrs = set_hmg04_landuse(gsi_std_lyr)
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG04_use.pdf")
+
+        # HMG05_elev: standard map with a colored elevation overlay
+        if self.main.checkBox_hmg05.isChecked():
+            set_hmg05_elev(gsi_std_lyr, gsi_relief_lyr)
+            export_page(f"{file_prefix}_HMG05_elev.pdf")
+
+        # HMG06_g04: slope symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg06.isChecked():
+            miss_lyrs = set_hmg06_slope(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG06_g04.pdf", constants.field_slope)
+
+        # HMG07_b01: quake symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg07.isChecked():
+            miss_lyrs = set_hmg07_earthquake(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(
+                f"{file_prefix}_HMG07_b01.pdf", constants.field_earthquake
+            )
+
+        # HMG08_a30 (OPTION): tornado symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg08.isChecked():
+            miss_lyrs = set_hmg08_tornado(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(
+                f"{file_prefix}_HMG08_a30.pdf", constants.field_tornado
+            )
+
+        # HMG09_a31 : flood symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg09.isChecked():
+            miss_lyrs = set_hmg09_flood(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG09_a31.pdf", constants.field_kozui)
+
+        # HMG10_a33 : sediment symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg10.isChecked():
+            miss_lyrs = set_hmg10_sediments(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(
+                f"{file_prefix}_HMG10_a33.pdf", constants.field_sediments
+            )
+
+        # HMG11_a40 : tsunami OR surge symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg11.isChecked():
+            if self.main.radioButton_hmg11_tsunami.isChecked():
+                hmg11_field = constants.field_tsunami
+            elif self.main.radioButton_hmg11_surge.isChecked():
+                hmg11_field = constants.field_surge
+            else:
+                error_message = "HMG11_a31の対象カラムが指定していません。\n"
+                error_message += "津波を指定します。"
+                QMessageBox.information(None, "エラー", error_message)
+
+            miss_lyrs = set_hmg11_tsunami(
+                gsi_std_lyr, label_mesh_score, hmg11_field
+            )
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG11_a40.pdf", hmg11_field)
+
+        # HMG12_a46 (OPTION): landslip symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg12.isChecked():
+            miss_lyrs = set_hmg12_landslip(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(
+                f"{file_prefix}_HMG12_a46.pdf", constants.field_jisuberi
+            )
+
+        # HMG13_a48 (OPTION): disaster symbol & score, gsi_standard 50%
+        if self.main.checkBox_hmg13.isChecked():
+            miss_lyrs = set_hmg13_disaster(gsi_std_lyr, label_mesh_score)
+            missing_layers.extend(miss_lyrs)
+            export_page(f"{file_prefix}_HMG13_a48.pdf", constants.field_saigai)
+
+        # Last make label score to hazard
+        label_pt_mesh(label_mesh_score, f'"{constants.field_hazard_score}"', "red")
+
+        return exported_pages, missing_layers
 
     def _pdf_frame(self, mesh_layer):
         project = QgsProject.instance()
@@ -524,7 +580,9 @@ class PDFExporter:
             layers.insert(0, mesh_layer)
         return layers
 
-    def _export_pdf(self, pdf_file_name: str, hazard_name="", *, mesh_layer=None, mesh_style=None) -> None:
+    def _export_pdf(
+        self, pdf_file_name: str, hazard_name="", *, mesh_layer=None, mesh_style=None, output_directory=None,
+    ) -> None:
         """Export one page with the selected board's geometry and frame."""
         self._apply_background_style()
         project = QgsProject.instance()
@@ -574,10 +632,7 @@ class PDFExporter:
         # Export PDF
         exporter = QgsLayoutExporter(layout)
 
-        pdf_path = os.path.join(
-            self.main.pdf_folder.filePath(),
-            pdf_file_name,
-        )
+        pdf_path = os.path.join(output_directory or self.main.pdf_folder.filePath(), pdf_file_name)
         if exporter.exportToPdf(pdf_path, QgsLayoutExporter.PdfExportSettings()) != QgsLayoutExporter.Success:
             raise OutputValidationError(f"PDFを保存できませんでした。\n{pdf_path}")
 
@@ -598,8 +653,13 @@ class PDFExporter:
                 multiply_mode = QPainter.CompositionMode_Multiply
             hillshade.setBlendMode(multiply_mode)
 
-    def _total_hazard_score(self, mesh_lyr: QgsVectorLayer) -> QgsVectorLayer:
-        scored_hazard = ordinary_scoring_layer(mesh_lyr, self.selected_rank_fields())
+    def _total_hazard_score(self, mesh_lyr: QgsVectorLayer, *, keep_game_fields=False) -> QgsVectorLayer:
+        rank_fields = self.selected_rank_fields()
+        if keep_game_fields:
+            scored_hazard = mesh_lyr.materialize(QgsFeatureRequest())
+            calculate_hazard_total(scored_hazard, rank_fields)
+        else:
+            scored_hazard = ordinary_scoring_layer(mesh_lyr, rank_fields)
         return calculate_hazard_rank(scored_hazard)
 
     def selected_rank_fields(self) -> list:
@@ -616,12 +676,14 @@ class PDFExporter:
 
     def restore_rank_selection(self, rank_fields):
         for name, field in _HAZARD_PAGE_FIELDS.items():
-            getattr(self.main, f"checkBox_{name}").setChecked(f"t_{field}" in rank_fields)
+            self.hazard_page_preferences[name] = f"t_{field}" in rank_fields
         tsunami = f"t_{constants.field_tsunami}" in rank_fields
         surge = f"t_{constants.field_surge}" in rank_fields
-        self.main.checkBox_hmg11.setChecked(tsunami or surge)
+        self.hazard_page_preferences["hmg11"] = tsunami or surge
         self.main.radioButton_hmg11_surge.setChecked(surge)
         self.main.radioButton_hmg11_tsunami.setChecked(not surge)
+        layer = self._selected_output_layer()
+        self._update_hazard_pages(set(layer.fields().names()) if layer is not None else set())
 
     def _check_hazard_fields(self, mesh_lyr: QgsVectorLayer) -> list:
         """Return hazard score fields which are missing"""

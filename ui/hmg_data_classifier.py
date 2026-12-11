@@ -138,6 +138,7 @@ class HMGDataClassifier:
         ordinary_layout = QHBoxLayout(ordinary)
         ordinary_layout.setContentsMargins(0, 0, 0, 0)
         ordinary_layout.addWidget(QLabel("合計する災害", ordinary))
+        self.ordinary_hazard_checks = {}
         for field, label, page in (
             ("flood", "洪水", "hmg09"), ("sediment", "土砂災害", "hmg10"),
             ("slope", "傾斜度", "hmg06"), ("tsunami", "津波", "hmg11"),
@@ -150,6 +151,7 @@ class HMGDataClassifier:
             checkbox.toggled.connect(pdf_checkbox.setChecked)
             pdf_checkbox.toggled.connect(checkbox.setChecked)
             ordinary_layout.addWidget(checkbox)
+            self.ordinary_hazard_checks[page] = checkbox
         ordinary_layout.addStretch()
         self.normal_mode.toggled.connect(ordinary.setVisible)
         score_layout.addWidget(ordinary, 5, 0)
