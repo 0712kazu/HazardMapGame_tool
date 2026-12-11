@@ -6,7 +6,6 @@ from qgis.core import (
     QgsFeature,
     QgsGeometry,
     QgsRectangle,
-    QgsProject,
     QgsVectorLayer,
     QgsProcessing,
     QgsFeatureRequest,
@@ -14,6 +13,7 @@ from qgis.core import (
 )
 
 from converter.landuse import land_expression, landuse_category_field
+from hmg_utils import add_to_map
 from qgis.utils import iface
 from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
@@ -47,8 +47,7 @@ def _add_rect_as_a_layer(rect: QgsRectangle, layer_name: str):
     feature = QgsFeature()
     feature.setGeometry(QgsGeometry.fromRect(rect))
     provider.addFeatures([feature])
-    QgsProject.instance().addMapLayer(rect_layer)
-    rect_layer.setOpacity(0.5)
+    add_to_map(rect_layer, layer_name)
 
 
 def _generate_waku_rectangle(

@@ -1,9 +1,12 @@
+from pathlib import Path
+import sqlite3
+
 from qgis.PyQt.QtCore import QVariant
-from qgis.PyQt.QtGui import QFont
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -16,9 +19,6 @@ from qgis.core import (
     QgsMapLayerProxyModel,
     QgsField,
     QgsFeatureRequest,
-    QgsPalLayerSettings,
-    QgsTextFormat,
-    QgsVectorLayerSimpleLabeling,
 )
 
 from qgis.utils import iface
@@ -31,8 +31,12 @@ from converter.mesh_score_classifier import (
 )
 
 import constants
-from hmg_utils import add_to_map, configure_hmg_layer_tree
+from hmg_utils import (
+    add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
+    hmg_hazard_view, is_hmg_layer, style_hmg_score_layer,
+)
 from modules import pyqtgraph as pg
+from output.map_package import read_map_package, save_map_package
 from scoring.qgis_layer import LayerScoringError, calculate_layer_scores
 from scoring.score_summary import format_score_summary
 from scoring.classification import (
@@ -60,6 +64,8 @@ class HMGDataClassifier:
         # ラムダ式でもconnectできる
         self.main.pushButton_cancel_3.clicked.connect(lambda: self.main.close())
         self.main.pushButton_classify.clicked.connect(self._set_classified_hazard_score)
+        self.main.pushButton_save_hmg_map.clicked.connect(self._save_hmg_map)
+        self.main.pushButton_open_hmg_map.clicked.connect(self._open_hmg_map)
 
         self.hzd_multiplier_initialized = False
         self._hide_unused_hazard_controls()
@@ -226,8 +232,79 @@ class HMGDataClassifier:
             hzd_target_maximum=self.hzd_target_maximum.value(),
         )
         self._update_game_score_status(result)
+        style_hmg_score_layer(mesh_score_layer, "HZD")
+        ensure_hmg_basemaps()
         configure_hmg_layer_tree()
         return result
+
+    def _save_hmg_map(self):
+        score = self.main.mesh_score_layer_combobox.currentLayer()
+        if score is None or not (
+            {"hazard", "HZD"}.intersection(score.fields().names())
+            or any(field.startswith("t_") for field in score.fields().names())
+        ):
+            QMessageBox.information(self.main, "HMGマップを保存", "点数付きメッシュを選択してください。")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self.main, "HMGマップを保存", "HMGマップ.gpkg", "GeoPackage (*.gpkg)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".gpkg"):
+            path += ".gpkg"
+            if Path(path).exists() and QMessageBox.question(
+                self.main, "HMGマップを保存", f"「{Path(path).name}」を上書きしますか？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+        try:
+            save_map_package(path, score)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self.main, "HMGマップを保存できません", str(error))
+            return
+        QMessageBox.information(self.main, "HMGマップを保存", f"保存しました。\n{path}")
+
+    def _open_hmg_map(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self.main, "HMGマップを開く", "", "GeoPackage (*.gpkg)",
+        )
+        if not path:
+            return
+        try:
+            layers = read_map_package(path)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self.main, "HMGマップを開けません", str(error))
+            return
+        project = QgsProject.instance()
+        previous = [layer.id() for layer in project.mapLayers().values()
+                    if is_hmg_layer(layer) and not layer.name().startswith("basemap_")]
+        if previous and QMessageBox.question(
+            self.main, "HMGマップを開く", "現在のHMGレイヤーを、保存したマップに入れ替えますか？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        project.removeMapLayers(previous)
+        for layer in layers.values():
+            # Keep the style and opacity stored in the package.
+            project.addMapLayer(layer)
+        score = layers["mesh_score"]
+        for field in score.fields().names():
+            if field.startswith("t_"):
+                add_to_map(hmg_hazard_view(score, field[2:]), f"mesh_score_{field[2:]}")
+        game_mode = score.customProperty("hmg/score-field", "") == "HZD"
+        if hasattr(self, "game_mode"):
+            (self.game_mode if game_mode else self.normal_mode).setChecked(True)
+        self.hzd_multiplier_initialized = False
+        if game_mode and "hzd_multiplier" in score.fields().names():
+            feature = next(score.getFeatures(QgsFeatureRequest().setLimit(1)), None)
+            if feature is not None and isinstance(feature["hzd_multiplier"], (float, int)):
+                self.hzd_multiplier.setValue(feature["hzd_multiplier"])
+                self.hzd_multiplier_initialized = True
+        self.main.mesh_score_layer_combobox.setLayer(score)
+        ensure_hmg_basemaps()
+        configure_hmg_layer_tree()
+        self.canvas.setExtent(layers.get("waku", score).extent())
+        self.canvas.refresh()
 
     def _recalculate_hzd_multiplier(self):
         mesh_score_layer = self.main.mesh_score_layer_combobox.currentLayer()
@@ -693,14 +770,12 @@ class HMGDataClassifier:
                 breaks.append([break_min, break_max, color])
                 break_min = break_max
 
-            # reflect to map
-            graduate_layer(mesh_score_layer, target_field, breaks)
-
             # reflect to hazard mesh layer
             # create if not exists
             if not QgsProject.instance().mapLayersByName(f"mesh_score_{target_field}"):
-                add_layer = mesh_score_layer.clone()
+                add_layer = hmg_hazard_view(mesh_score_layer, target_field)
                 add_to_map(add_layer, f"mesh_score_{target_field}")
+                configure_hmg_layer_tree()
 
             hazard_mesh_layer = QgsProject.instance().mapLayersByName(
                 f"mesh_score_{target_field}"
@@ -787,43 +862,12 @@ class HMGDataClassifier:
                     ) from error
                 raise
 
-            # add to each mesh_score_{hazard_name} layer
+            # Rebuild display copies from the ranks saved on the score layer.
             for hazard_field in rank_fields_added:
-                hazard_name = hazard_field.split("_")[1]
-
-                # create if not exists
-                if not QgsProject.instance().mapLayersByName(
-                    f"mesh_score_{hazard_name}"
-                ):
-                    add_layer = mesh_score_layer.clone()
-                    add_to_map(add_layer, f"mesh_score_{hazard_name}")
-
-                hazard_mesh_layer = QgsProject.instance().mapLayersByName(
-                    f"mesh_score_{hazard_name}"
-                )[0]
-                self._calculate_ui_score(
-                    hazard_mesh_layer,
-                    self.main.custom_hmg_fieldname.text(),
-                    hazards,
-                )
-
-                # label mesh_score_{hazard} with score
-                label_settings = QgsPalLayerSettings()
-                label_settings.fieldName = hazard_field
-                label_settings.enabled = True
-
-                # Set font properties
-                text_format = QgsTextFormat()
-                text_format.setFont(QFont("Arial Narrow", 8))
-                text_format.setSize(8)
-                label_settings.setFormat(text_format)
-
-                # Apply label settings to the layer
-                hazard_mesh_layer.setLabeling(
-                    QgsVectorLayerSimpleLabeling(label_settings)
-                )
-                hazard_mesh_layer.setLabelsEnabled(True)
-                hazard_mesh_layer.triggerRepaint()
+                hazard_name = hazard_field[2:]
+                add_to_map(hmg_hazard_view(mesh_score_layer, hazard_name), f"mesh_score_{hazard_name}")
+            ensure_hmg_basemaps()
+            configure_hmg_layer_tree()
 
             # message end
             target_label = self.recalculation_target.currentText()

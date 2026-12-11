@@ -4003,6 +4003,20 @@
          <item row="4" column="0">
         <layout class="QHBoxLayout" name="horizontalLayout">
         <item>
+         <widget class="QPushButton" name="pushButton_save_hmg_map">
+          <property name="text">
+           <string>HMGマップを保存</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pushButton_open_hmg_map">
+          <property name="text">
+           <string>HMGマップを開く</string>
+          </property>
+         </widget>
+        </item>
+        <item>
           <spacer name="horizontalSpacer_6">
            <property name="orientation">
             <enum>Qt::Horizontal</enum>

@@ -13,7 +13,10 @@ from qgis.utils import iface
 
 import constants
 
-from hmg_utils import add_to_map, remove_layer
+from hmg_utils import (
+    add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
+    hmg_hazard_view, is_hmg_layer, remove_layer, style_hmg_score_layer,
+)
 from converter.landuse import LanduseTiles, landuse_master_path
 from converter.seamless2hmg import (
     seamless2hmg_kosui,
@@ -589,8 +592,13 @@ class HMGDataGenerator:
         hmg_processed = []
 
         try:
-            waku_lyr = QgsProject.instance().mapLayersByName("waku")[0]
-            mesh_lyr = QgsProject.instance().mapLayersByName("mesh")[0]
+            project = QgsProject.instance()
+            waku_lyr = project.mapLayersByName("waku")[0]
+            mesh_lyr = project.mapLayersByName("mesh")[0]
+            previous_risk = [
+                layer.id() for layer in project.mapLayers().values()
+                if layer.name().startswith("seamless_") and is_hmg_layer(layer)
+            ]
 
             # 土地利用
             # clip data seamless data only
@@ -736,18 +744,23 @@ class HMGDataGenerator:
             # Calculate TCG score
             calculate_tcg_score(mesh_lyr, self.main.custom_hmg_fieldname.text())
 
-            # Add hazard layers to map
+            # Replace the previous board's display copies.
+            project.removeMapLayers(previous_risk + [
+                layer.id() for layer in project.mapLayers().values()
+                if layer.name() == "mesh_score"
+                or (layer.name().startswith("mesh_score_") and is_hmg_layer(layer))
+            ])
             for hazard in hmg_processed:
-                hazard_lyr = mesh_lyr.clone()
+                hazard_lyr = hmg_hazard_view(mesh_lyr, hazard)
                 add_to_map(hazard_lyr, f"mesh_score_{hazard}")
 
             # Add final mesh score (all) layer to map
             add_to_map(mesh_lyr, "mesh_score")
+            style_hmg_score_layer(mesh_lyr, None)
+            style_hmg_score_layer(waku_lyr, None, board=True)
 
             # set for HMG classifier
-            score_layer = QgsProject.instance().mapLayersByName("mesh_score")[0]
-            if score_layer:
-                self.main.mesh_score_layer_combobox.setLayer(score_layer)
+            self.main.mesh_score_layer_combobox.setLayer(mesh_lyr)
 
             # Set to TCG method for processed hazards
             if os.path.exists(kouzui_path):
@@ -762,6 +775,9 @@ class HMGDataGenerator:
             if os.path.exists(slope_path):
                 self.main.radiobutton_tcg_slope.setChecked(True)
                 hmgclassif.set_percentages_tcg(self, "slope")
+
+            ensure_hmg_basemaps()
+            configure_hmg_layer_tree()
 
             # message end
             message = "HMGデータの作成が完了しました。\n計算した属性:\n"

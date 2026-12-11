@@ -8,11 +8,19 @@ from osgeo import ogr
 
 from qgis.core import (
     QgsProject,
+    QgsLayerTreeGroup,
     QgsVectorLayer,
     QgsCoordinateReferenceSystem,
     QgsRasterLayer,
+    QgsFeatureRequest,
+    QgsFillSymbol,
+    QgsSingleSymbolRenderer,
+    QgsPalLayerSettings,
+    QgsTextBufferSettings,
+    QgsTextFormat,
+    QgsVectorLayerSimpleLabeling,
 )
-from qgis.PyQt.QtGui import QPainter
+from qgis.PyQt.QtGui import QColor, QPainter
 from qgis.utils import iface
 
 from constants import HILLSHADE_OPACITY, RELIEF_OPACITY
@@ -124,8 +132,13 @@ def merge_shapefiles(shapefiles: list, output_path: str, addfields="", add_data=
 
 
 def add_to_map(layer: QgsVectorLayer, layer_name: str) -> None:
+    project = QgsProject.instance()
+    for previous in project.mapLayersByName(layer_name):
+        if previous.id() != layer.id() and previous.customProperty("hmg/managed", False):
+            project.removeMapLayer(previous.id())
     layer.setName(layer_name)
-    QgsProject.instance().addMapLayer(layer)
+    layer.setCustomProperty("hmg/managed", True)
+    project.addMapLayer(layer)
     layer.setOpacity(0.5)
 
 
@@ -154,122 +167,155 @@ def add_xyz_basemap_layer(url: str, layer_name: str) -> QgsRasterLayer:
     """add a xyz layer from URL, at the bottom of layer tree"""
     url = f"type=xyz&url={url}&zmax=15&zmin=0&crs=EPSG3857"
     xyz_layer = QgsRasterLayer(url, layer_name, "wms")
+    xyz_layer.setCustomProperty("hmg/managed", True)
     QgsProject.instance().addMapLayer(xyz_layer, False)
     QgsProject.instance().layerTreeRoot().addLayer(xyz_layer)
 
     return xyz_layer
 
 
-def _layer_group_name(layer_name: str):
-    if (
-        layer_name == "mesh_score"
-        or layer_name.startswith("mesh_score_")
-        or layer_name == "hazard_score"
-        or layer_name.startswith("label_")
-        or layer_name == "waku"
-    ):
-        return "HMG｜点数・ラベル"
-    if layer_name.startswith("seamless_"):
-        return "HMG｜リスク値"
-    if layer_name.startswith("basemap_"):
-        return "HMG｜背景地図"
+_HAZARD_NAMES = {
+    "flood": "洪水", "sediment": "土砂災害警戒区域", "slope": "傾斜度",
+    "tsunami": "津波", "tokyo_surge": "東京湾の高潮（津波の補完）",
+    "surge": "高潮", "landuse": "土地利用", "landslip": "地すべり",
+    "disaster": "災害危険区域", "quake": "地震", "tornado": "竜巻",
+    "refuge": "避難施設",
+}
+_BASEMAPS = {
+    "basemap_hillshade": ("陰影図", "hillshademap"),
+    "basemap_relief": ("色別標高図", "relief"),
+    "basemap_standard": ("標準地図", "std"),
+}
+_BOARD_LAYERS = {"waku": "盤面の枠", "mesh": "作成時のメッシュ"}
+_PDF_LAYERS = {"label_id": "マス番号", "label_score": "回答図の点数", "hazard_score": "回答図の色分け"}
+_GROUPS = ("総合点・盤面", "災害別点数", "リスク値・土地利用", "背景地図", "PDF用の補助レイヤー")
+
+
+def _hmg_layer_info(layer):
+    name = layer.name()
+    if name == "mesh_score":
+        label = "総合点" if layer.customProperty("hmg/score-field", "") else "点数付きメッシュ"
+        return _GROUPS[0], label, 0
+    if name in _BOARD_LAYERS:
+        return _GROUPS[0], _BOARD_LAYERS[name], 1 if name == "waku" else 2
+    if name in _BASEMAPS:
+        return _GROUPS[3], _BASEMAPS[name][0], list(_BASEMAPS).index(name)
+    if name in _PDF_LAYERS or (name.startswith("label_") and layer.customProperty("hmg/managed", False)):
+        return _GROUPS[4], _PDF_LAYERS.get(name, name), 0
+    for prefix, group in (("mesh_score_", _GROUPS[1]), ("seamless_", _GROUPS[2])):
+        if name.startswith(prefix):
+            suffix = name[len(prefix):]
+            if suffix in _HAZARD_NAMES or layer.customProperty("hmg/managed", False):
+                return group, _HAZARD_NAMES.get(suffix, suffix), 0
     return None
 
 
-def _move_layer_node(layer, target_group, index=None):
-    root = QgsProject.instance().layerTreeRoot()
-    node = root.findLayer(layer.id())
-    if node is None:
-        return
-    parent = node.parent()
-    if parent is target_group:
-        if index is None:
-            return
-        children = parent.children()
-        current_index = children.index(node)
-        index = min(index, len(children) - 1)
-        if current_index == index:
-            return
-        if current_index < index:
-            index += 1
-
-    cloned_node = node.clone()
-    # Keep a node in the tree while moving, so QGIS keeps the layer registered.
-    if index is None:
-        target_group.addChildNode(cloned_node)
-    else:
-        target_group.insertChildNode(index, cloned_node)
-    parent.removeChildNode(node)
+def is_hmg_layer(layer):
+    return _hmg_layer_info(layer) is not None
 
 
-def configure_hmg_layer_tree() -> None:
-    """HMGレイヤーを用途別に整理し、最終確認向けの表示へ統一する。
+def ensure_hmg_basemaps():
+    project = QgsProject.instance()
+    for name, (_, endpoint) in _BASEMAPS.items():
+        if not project.mapLayersByName(name):
+            add_xyz_basemap_layer(
+                f"https://cyberjapandata.gsi.go.jp/xyz/{endpoint}/{{z}}/{{x}}/{{y}}.png", name,
+            )
 
-    HMG以外のレイヤーは削除せず非表示にする。背景は陰影図を標準地図より
-    上に置き、乗算・透過率80%で表示する。
-    """
 
+def style_hmg_score_layer(layer, field, *, board=False):
+    """Keep the base map visible below the board outlines and score labels."""
+    symbol = QgsFillSymbol.createSimple({
+        "style": "no", "outline_color": "#334155",
+        "outline_width": "0.45" if board else "0.24",
+        "outline_style": "dash" if board else "solid",
+    })
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setOpacity(1)
+    layer.setLabelsEnabled(bool(field))
+    layer.setCustomProperty("hmg/score-field", field or "")
+    if field:
+        settings = QgsPalLayerSettings()
+        settings.fieldName = field
+        text = QgsTextFormat()
+        text.setSize(10)
+        buffer = QgsTextBufferSettings()
+        buffer.setEnabled(True)
+        buffer.setSize(0.7)
+        buffer.setColor(QColor("white"))
+        text.setBuffer(buffer)
+        settings.setFormat(text)
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.triggerRepaint()
+
+
+def hmg_hazard_view(score, field):
+    # Independent display layer. Recalculating its labels never edits the GeoPackage.
+    view = score.materialize(QgsFeatureRequest())
+    style_hmg_score_layer(view, f"t_{field}" if f"t_{field}" in score.fields().names() else None)
+    return view
+
+
+def configure_hmg_layer_tree():
+    """Organize HMG layers and set the result's default visibility."""
     project = QgsProject.instance()
     root = project.layerTreeRoot()
-    group_names = ["HMG｜点数・ラベル", "HMG｜リスク値", "HMG｜背景地図"]
-    groups = {}
-    for position, name in enumerate(group_names):
-        group = root.findGroup(name)
-        if group is None:
-            group = root.insertGroup(position, name)
-        groups[name] = group
-
-    for layer in list(project.mapLayers().values()):
-        group_name = _layer_group_name(layer.name())
-        node = root.findLayer(layer.id())
-        if group_name is None:
-            if node:
-                node.setItemVisibilityChecked(False)
-            continue
-        _move_layer_node(layer, groups[group_name])
-
-    score_group = groups["HMG｜点数・ラベル"]
-    risk_group = groups["HMG｜リスク値"]
-    background_group = groups["HMG｜背景地図"]
-    score_group.setExpanded(True)
-    risk_group.setExpanded(False)
-    background_group.setExpanded(True)
-
+    group = next((node for node in root.children()
+                  if isinstance(node, QgsLayerTreeGroup) and node.name() == "HMG"), None)
+    if group is None:
+        group = root.insertGroup(0, "HMG")
+    available = {name: [] for name in _GROUPS}
     for layer in project.mapLayers().values():
         node = root.findLayer(layer.id())
         if node is None:
             continue
-        name = layer.name()
-        if name == "mesh_score" or name.startswith("label_") or name == "waku":
-            node.setItemVisibilityChecked(True)
-        elif name.startswith("mesh_score_") or name.startswith("seamless_"):
+        info = _hmg_layer_info(layer)
+        if info is None:
             node.setItemVisibilityChecked(False)
+            continue
+        section, label, order = info
+        available[section].append((order, label, layer))
 
-    standard_layers = project.mapLayersByName("basemap_standard")
-    if standard_layers:
-        standard = standard_layers[0]
-        standard.setOpacity(1.0)
-        node = root.findLayer(standard.id())
-        node.setItemVisibilityChecked(True)
-        _move_layer_node(standard, background_group, 2)
+    group_index = 0
+    for section, layers in available.items():
+        target = group.findGroup(section)
+        if not layers and target is None:
+            continue
+        if target is None:
+            target = group.insertGroup(group_index, section)
+        elif group.children().index(target) != group_index:
+            ordered = target.clone()
+            group.insertChildNode(group_index, ordered)
+            group.removeChildNode(target)
+            target = ordered
+        group_index += 1
+        target.setItemVisibilityChecked(True)
+        target.setExpanded(section == _GROUPS[0])
+        for position, (_, label, layer) in enumerate(sorted(layers, key=lambda item: item[:2])):
+            node = root.findLayer(layer.id())
+            if node.parent() != target or target.children().index(node) != position:
+                moved = node.clone()
+                # Keep the layer registered while changing its location in the legend.
+                node.setItemVisibilityChecked(False)
+                target.insertChildNode(position, moved)
+                node.parent().removeChildNode(node)
+                node = moved
+            node.setUseLayerName(False)
+            node.setName(label)
+            node.setExpanded(False)
+            node.setItemVisibilityChecked(layer.name() in ("mesh_score", "waku", "basemap_standard", "basemap_hillshade"))
 
-    relief_layers = project.mapLayersByName("basemap_relief")
-    if relief_layers:
-        relief = relief_layers[0]
-        relief.setOpacity(RELIEF_OPACITY)
-        node = root.findLayer(relief.id())
-        node.setItemVisibilityChecked(False)
-        _move_layer_node(relief, background_group, 1)
-
-    hillshade_layers = project.mapLayersByName("basemap_hillshade")
-    if hillshade_layers:
-        hillshade = hillshade_layers[0]
-        hillshade.setOpacity(HILLSHADE_OPACITY)
-        try:
-            multiply_mode = QPainter.CompositionMode.CompositionMode_Multiply
-        except AttributeError:
-            multiply_mode = QPainter.CompositionMode_Multiply
-        hillshade.setBlendMode(multiply_mode)
-        node = root.findLayer(hillshade.id())
-        node.setItemVisibilityChecked(True)
-        _move_layer_node(hillshade, background_group, 0)
+    group.setExpanded(True)
+    group.setItemVisibilityChecked(True)
+    for name in ("HMG｜点数・ラベル", "HMG｜リスク値", "HMG｜背景地図"):
+        previous = root.findGroup(name)
+        if previous is not None and not previous.children():
+            previous.parent().removeChildNode(previous)
+    for name, opacity in (("basemap_standard", 1.0), ("basemap_relief", RELIEF_OPACITY),
+                          ("basemap_hillshade", HILLSHADE_OPACITY)):
+        for layer in project.mapLayersByName(name):
+            layer.setOpacity(opacity)
+            if name == "basemap_hillshade":
+                layer.setBlendMode(QPainter.CompositionMode.CompositionMode_Multiply)
+            elif name == "basemap_relief":
+                layer.setBlendMode(QPainter.CompositionMode.CompositionMode_SourceOver)
