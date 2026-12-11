@@ -571,7 +571,13 @@ class HMGDataClassifier:
 
             # message end
             target_label = self.recalculation_target.currentText()
-            message = f"点数化が完了しました（{target_label}）。\n計算した属性:\n"
+            output_tab = self.main.tabWidget.indexOf(self.main.tab_4_pdf)
+            output_tab_name = self.main.tabWidget.tabText(output_tab)
+            message = (
+                f"点数化が完了しました（{target_label}）。\n"
+                f"次は『{output_tab_name}』タブへ\n\n"
+                "計算した属性:\n"
+            )
             for rank_field in rank_fields_added:
                 message += f"{rank_field}\n"
             if len(rank_fields_added) == 0:
