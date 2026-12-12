@@ -1,5 +1,6 @@
 """Build and distribute cached 20 m flood volumes over actual flooded footprints."""
 
+from base64 import b32encode
 from collections import defaultdict
 from hashlib import sha256
 import json
@@ -131,6 +132,14 @@ def _signature(crs, fields, signatures):
     return digest.hexdigest()
 
 
+def _cache_path(directory, signature):
+    # Lowercase Base32 preserves all 256 bits on case-insensitive filesystems.
+    token = b32encode(bytes.fromhex(signature)).decode("ascii").rstrip("=").lower()
+    compact = directory / f"v-{token}.gpkg"
+    legacy = directory / f"{signature}.gpkg"
+    return legacy if not compact.exists() and legacy.is_file() else compact
+
+
 def load_or_build_tile(
     directory, history, extent, revision, build, *, read_cache=None, write_cache=None,
     hazard="浸水", reuse_appended_fields=False,
@@ -149,13 +158,13 @@ def load_or_build_tile(
     previous_signature = state.get("signature")
     previous_path = None
     if isinstance(previous_signature, str) and re.fullmatch(r"[0-9a-f]{64}", previous_signature):
-        previous_path = directory / f"{previous_signature}.gpkg"
+        previous_path = _cache_path(directory, previous_signature)
         if (state.get("revision") == revision_key and previous_path.is_file()
                 and (cached := read_cache(previous_path)) is not None):
             return cached
 
     signature = _tile_signature(history, extent)
-    path = directory / f"{signature}.gpkg"
+    path = _cache_path(directory, signature)
     cached = read_cache(path) if path.is_file() else None
     field_count = len(history.fields())
     previous_count = state.get("field_count")
@@ -337,8 +346,9 @@ def cached_layers(path):
 def save_cache(path, *layers, hazard="洪水"):
     """Publish all layers together, so incomplete cache files are never reused."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as temporary:
-        staged = Path(temporary) / path.name
+    with TemporaryDirectory(prefix="t", dir=path.parent) as temporary:
+        # GDAL appends auxiliary SQLite filenames while building its R-tree.
+        staged = Path(temporary) / "c.gpkg"
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = "GPKG"
         for layer in layers:

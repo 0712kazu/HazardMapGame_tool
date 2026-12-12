@@ -28,7 +28,7 @@ def _write(path, features):
 
 def _cache_file(directory):
     signature = json.loads((directory / "current.json").read_text())["signature"]
-    return directory / f"{signature}.gpkg"
+    return flood_area._cache_path(directory, signature)
 
 
 def _depth_at(directory, x):
