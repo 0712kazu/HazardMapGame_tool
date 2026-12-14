@@ -266,12 +266,12 @@ def export_game_data(
         raise OutputValidationError("出力先フォルダーを指定してください")
     prefix = safe_file_prefix(file_prefix)
     processing_path = processing_gpkg_path(output_directory, prefix)
-    game_path = os.path.join(output_directory, f"{prefix}_saigaiboueitai.geojson")
+    game_path = os.path.join(output_directory, f"{prefix}_saigaiboueitai.json")
 
     game_layer = _make_game_layer(source)
     os.makedirs(output_directory, exist_ok=True)
     with TemporaryDirectory(dir=output_directory) as staging:
-        staged_game_path = os.path.join(staging, os.path.basename(game_path))
+        staged_game_path = os.path.join(staging, f"{prefix}_saigaiboueitai.geojson")
         _write_layer(game_layer, staged_game_path, "GeoJSON")
         _validate_game_output(staged_game_path, source.featureCount())
         write_processing_gpkg(source, processing_path)

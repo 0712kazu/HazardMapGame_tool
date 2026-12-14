@@ -101,7 +101,8 @@ def test_scoring_recalculation_and_game_export_are_consistent(tmp_path):
 
     result = export_game_data(layer, str(tmp_path), "通し検証")
     assert Path(result.processing_gpkg_path).exists()
-    assert Path(result.game_geojson_path).exists()
+    assert Path(result.game_geojson_path) == tmp_path / "通し検証_saigaiboueitai.json"
+    assert Path(result.game_geojson_path).is_file()
 
     game_layer = QgsVectorLayer(result.game_geojson_path, "game", "ogr")
     assert game_layer.isValid()
@@ -123,7 +124,7 @@ def test_ordinary_export_preserves_hazard_total_without_game_fields(tmp_path):
     assert set(ordinary.fields().names()).isdisjoint(OUTPUT_FIELDS.values())
     assert [row["hazard"] for row in layer.getFeatures()] == [0, 1, 3, 6]
     assert "HZD" in layer.fields().names()
-    assert not list(tmp_path.glob("*.geojson"))
+    assert not list(tmp_path.glob("*_saigaiboueitai.*"))
 
 
 def test_tokyo_surge_only_adjusts_mixed_meshes_and_a40_matches_t_tsunami(tmp_path):
