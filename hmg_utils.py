@@ -25,7 +25,7 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QColor, QPainter
 from qgis.utils import iface
 
-from constants import HILLSHADE_OPACITY, RELIEF_OPACITY
+from constants import HILLSHADE_OPACITY, RELIEF_OPACITY, STANDARD_MAP_MAX_ZOOM
 from converter.mesh_score_classifier import get_color_from_range
 
 
@@ -169,14 +169,18 @@ def get_layer_orientation(layer: QgsVectorLayer) -> str:
         return "portrait"
 
 
+def create_xyz_basemap_layer(url: str, layer_name: str) -> QgsRasterLayer:
+    max_zoom = STANDARD_MAP_MAX_ZOOM if layer_name == "basemap_standard" else 15
+    uri = f"type=xyz&url={url}&zmax={max_zoom}&zmin=0&crs=EPSG3857"
+    return QgsRasterLayer(uri, layer_name, "wms")
+
+
 def add_xyz_basemap_layer(url: str, layer_name: str) -> QgsRasterLayer:
-    """add a xyz layer from URL, at the bottom of layer tree"""
-    url = f"type=xyz&url={url}&zmax=15&zmin=0&crs=EPSG3857"
-    xyz_layer = QgsRasterLayer(url, layer_name, "wms")
+    """Add an XYZ layer to the project and layer tree."""
+    xyz_layer = create_xyz_basemap_layer(url, layer_name)
     xyz_layer.setCustomProperty("hmg/managed", True)
     QgsProject.instance().addMapLayer(xyz_layer, False)
     QgsProject.instance().layerTreeRoot().addLayer(xyz_layer)
-
     return xyz_layer
 
 

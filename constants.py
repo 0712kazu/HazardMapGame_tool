@@ -65,5 +65,6 @@ inactive_hazards_ui_names = [
 ]
 MAP_MIN_VALUE = 0.001
 
+STANDARD_MAP_MAX_ZOOM = 17
 HILLSHADE_OPACITY = 0.2  # 透過率80%
 RELIEF_OPACITY = 0.6  # 色別標高図を標準地図に重ねる不透明度

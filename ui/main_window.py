@@ -3,6 +3,7 @@ import os
 from qgis.PyQt import uic
 from qgis.PyQt.QtWidgets import QDialog, QGroupBox, QLabel
 
+from .game_detail_tab import GameDetailTab
 from .hmg_data_generator import HMGDataGenerator
 from .preprocessor import Preprocessor
 from .hmg_data_classifier import HMGDataClassifier
@@ -22,6 +23,8 @@ class MainWindow(QDialog):
         self.hmg_data_generator = HMGDataGenerator(self)
         self.hmg_data_classifier = HMGDataClassifier(self)
         self.pdf_exporter = PDFExporter(self)
+        self.game_detail_tab = GameDetailTab(self)
+        self.tabWidget.addTab(self.game_detail_tab, "サイガイ防衛隊")
 
     def _set_workflow_labels(self):
         """処理順とボタンの役割が伝わる名称にそろえる。"""
