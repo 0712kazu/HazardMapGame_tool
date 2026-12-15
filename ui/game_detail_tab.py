@@ -1,4 +1,4 @@
-"""Controls for creating the game's numbered map images."""
+"""Controls for exporting the game's background and numbered map images."""
 from pathlib import Path
 
 from qgis.PyQt.QtCore import Qt
@@ -24,7 +24,10 @@ from output.game_detail_images import (
     geotiff_background,
     load_board,
     qgis_background,
-    render_detail,
+    render_background,
+)
+from output.game_xyz_tiles import (
+    PREVIOUS_XYZ_FOLDERS, XYZ_ZOOM, export_xyz_tiles, xyz_addresses, xyz_frame,
 )
 
 
@@ -52,8 +55,10 @@ class GameDetailTab(QWidget):
         self.preview_image.setToolTip("プレビューは出力用の地図を縮小して表示します。")
         self.output_folder = QgsFileWidget(self)
         self.output_folder.setStorageMode(QgsFileWidget.GetDirectory)
-        self.export_button = QPushButton("拡大画像49枚を出力", self)
+        self.export_button = QPushButton("拡大画像49枚をWebP出力", self)
         self.export_button.clicked.connect(self.export)
+        self.xyz_button = QPushButton(f"背景タイルをWebP出力（ズーム{XYZ_ZOOM}）", self)
+        self.xyz_button.clicked.connect(lambda: self.export(xyz=True))
 
         layout = QFormLayout(self)
         layout.addRow("盤面のGeoJSON", self.board_file)
@@ -70,7 +75,11 @@ class GameDetailTab(QWidget):
         attribution.setOpenExternalLinks(True)
         layout.addRow(attribution)
         layout.addRow("出力先フォルダー", self.output_folder)
-        layout.addRow(self.export_button)
+        export_actions = QHBoxLayout()
+        export_actions.addWidget(self.export_button)
+        export_actions.addWidget(self.xyz_button)
+        export_actions.addStretch()
+        layout.addRow(export_actions)
 
         self.use_geotiff.toggled.connect(self._update_source)
         self.board_file.fileChanged.connect(self._clear_preview)
@@ -98,46 +107,61 @@ class GameDetailTab(QWidget):
     def preview(self):
         try:
             board, layers = self._source()
-            image = render_detail(layers, board[self.preview_cell.value()])
+            image = render_background(layers, board[self.preview_cell.value()])
         except (DetailImageError, QgsCsException, OSError) as error:
             QMessageBox.warning(self, "拡大画像のプレビュー", str(error))
             return
         pixmap = QPixmap.fromImage(image).scaled(260, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.preview_image.setPixmap(pixmap)
 
-    def export(self):
+    def export(self, *, xyz=False):
         folder = self.output_folder.filePath()
+        title = "背景XYZタイルの出力" if xyz else "拡大画像の出力"
         if not folder or not Path(folder).is_dir():
-            QMessageBox.warning(self, "拡大画像の出力", "保存先フォルダーを選んでください。")
+            QMessageBox.warning(self, title, "保存先フォルダーを選んでください。")
             return
         progress = None
         try:
             board, layers = self._source()
-            destination = Path(folder) / "detail"
-            if any((destination / f"tile_{i}.png").exists() for i in board):
-                answer = QMessageBox.question(
-                    self, "拡大画像の上書き",
-                    f"既存のマス画像を上書きしますか？\n{destination}",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
-                    return
-            progress = QProgressDialog("拡大画像を出力しています。", "キャンセル", 0, len(board), self)
+            root = Path(folder)
+            if xyz:
+                frame = xyz_frame(board)
+                total = len(xyz_addresses(frame, XYZ_ZOOM))
+                overwrite = any((root / name).exists() for name in (*PREVIOUS_XYZ_FOLDERS, str(XYZ_ZOOM)))
+                prompt = f"既存のズーム11〜14のフォルダーを、ズーム{XYZ_ZOOM}のWebPタイルに入れ替えますか？\n{root}"
+                destination = root
+            else:
+                total = len(board)
+                destination = root / "detail"
+                overwrite = any((destination / f"tile_{i}.{suffix}").exists()
+                                for i in board for suffix in ("png", "webp"))
+                prompt = f"既存のマス画像をWebPに入れ替えますか？\n{destination}"
+            if overwrite and QMessageBox.question(
+                self, "画像の上書き", prompt,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+            progress = QProgressDialog(f"{title}を実行しています。", "キャンセル", 0, total, self)
             progress.setWindowModality(Qt.WindowModal)
             progress.setMinimumDuration(0)
+            # Explicitly close it after the staged files are published.
+            progress.setAutoReset(False)
 
             def advance(completed):
                 progress.setValue(completed)
                 return not progress.wasCanceled()
 
-            saved = export_detail_images(board, layers, folder, advance)
+            if xyz:
+                saved = export_xyz_tiles(frame, layers, folder, advance)
+            else:
+                saved = export_detail_images(board, layers, folder, advance)
         except (DetailImageError, QgsCsException, OSError) as error:
             if progress is not None:
                 progress.hide()
-            QMessageBox.warning(self, "拡大画像の出力", str(error))
+            QMessageBox.warning(self, title, str(error))
             return
         finally:
             if progress is not None:
                 progress.close()
         if saved is not None:
-            QMessageBox.information(self, "拡大画像の出力", f"{len(board)}枚を保存しました。\n{saved}")
+            QMessageBox.information(self, title, f"{total}枚を保存しました。\n{destination}")

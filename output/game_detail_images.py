@@ -28,6 +28,7 @@ from hmg_utils import create_xyz_basemap_layer
 GRID_SIZE = 7
 IMAGE_SIZE = 2084
 IMAGE_DPI = 500
+WEBP_QUALITY = 90
 # A GeoJSON rounded to seven decimal places can vary by about a centimeter
 # after conversion to Web Mercator. Allow for that round trip.
 GRID_TOLERANCE = 0.05
@@ -136,13 +137,13 @@ def geotiff_background(path, board):
     return [layer]
 
 
-def render_detail(layers, extent):
+def render_background(layers, extent, size=IMAGE_SIZE, *, allow_empty=False):
     settings = QgsMapSettings()
     settings.setLayers(layers)
     settings.setDestinationCrs(QgsCoordinateReferenceSystem(WEB_MERCATOR))
     settings.setTransformContext(QgsProject.instance().transformContext())
     settings.setBackgroundColor(QColor(255, 255, 255, 0))
-    settings.setOutputSize(QSize(IMAGE_SIZE, IMAGE_SIZE))
+    settings.setOutputSize(QSize(size, size))
     settings.setOutputDpi(IMAGE_DPI)
     settings.setExtent(extent)
     job = QgsMapRendererSequentialJob(settings)
@@ -152,9 +153,11 @@ def render_detail(layers, extent):
     if errors:
         raise DetailImageError("地図を描画できません。\n" + "\n".join(e.message for e in errors))
     image = job.renderedImage()
-    if image.isNull() or not any(image.pixelColor(x, y).alpha()
-                                 for x in range(IMAGE_SIZE // 16, IMAGE_SIZE, IMAGE_SIZE // 8)
-                                 for y in range(IMAGE_SIZE // 16, IMAGE_SIZE, IMAGE_SIZE // 8)):
+    if image.isNull() or (not allow_empty and not any(
+        image.pixelColor(x, y).alpha()
+        for x in range(size // 16, size, size // 8)
+        for y in range(size // 16, size, size // 8)
+    )):
         raise DetailImageError("背景が描画されませんでした。地図の範囲または接続を確認してください。")
     return image
 
@@ -175,33 +178,55 @@ def export_detail_images(board, layers, output_folder, progress):
             if not progress(completed):
                 return None
             try:
-                image = render_detail(layers, extent)
+                image = render_background(layers, extent)
             except DetailImageError as error:
                 raise DetailImageError(f"マス{mesh_id}: {error}") from error
-            path = staging / f"tile_{mesh_id}.png"
-            path.unlink(missing_ok=True)
-            if not image.save(str(path), "PNG"):
-                raise DetailImageError(f"{path.name}を保存できませんでした。")
+            (staging / f"tile_{mesh_id}.png").unlink(missing_ok=True)
+            save_webp(image, staging / f"tile_{mesh_id}.webp")
         if not progress(len(board)):
             return None
-        backup_folder = None
-        if destination.exists():
-            backup_folder = Path(mkdtemp(prefix=".detail-backup-", dir=parent))
-            try:
-                os.replace(destination, backup_folder / "detail")
-            except OSError:
-                backup_folder.rmdir()
-                raise
-        try:
-            os.replace(staging, destination)
-        except OSError:
-            if backup_folder is not None:
-                try:
-                    os.replace(backup_folder / "detail", destination)
-                    backup_folder.rmdir()
-                except OSError as error:
-                    raise DetailImageError(f"既存の画像は {backup_folder} に保存されています。") from error
-            raise
-        if backup_folder is not None:
-            shutil.rmtree(backup_folder)
+        write_webp_format(staging)
+        publish_image_folders({"detail": staging}, parent)
     return destination
+
+
+def save_webp(image, path):
+    path.unlink(missing_ok=True)
+    if not image.save(str(path), "WEBP", WEBP_QUALITY):
+        raise DetailImageError(f"{path.name}をWebPで保存できませんでした。")
+
+
+def write_webp_format(folder):
+    path = folder / "format.json"
+    path.unlink(missing_ok=True)
+    path.write_text('{"format":"webp"}\n', encoding="utf-8")
+
+
+def publish_image_folders(staged, parent, *, retire=()):
+    """Replace generated folders and optionally remove previous output levels."""
+    for name in (*staged, *retire):
+        destination = parent / name
+        if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+            raise DetailImageError(f"出力先の{name}をフォルダーとして使用できません。")
+
+    backup = Path(mkdtemp(prefix=".map-images-backup-", dir=parent))
+    published = []
+    try:
+        for name in (*staged, *retire):
+            destination = parent / name
+            if destination.exists():
+                os.replace(destination, backup / name)
+        for name, source in staged.items():
+            os.replace(source, parent / name)
+            published.append(name)
+    except OSError:
+        try:
+            for name in reversed(published):
+                os.replace(parent / name, staged[name])
+            for path in backup.iterdir():
+                os.replace(path, parent / path.name)
+            backup.rmdir()
+        except OSError as error:
+            raise DetailImageError(f"既存の画像は {backup} に保存されています。") from error
+        raise
+    shutil.rmtree(backup)
