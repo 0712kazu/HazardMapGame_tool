@@ -1,3 +1,5 @@
+from math import isclose
+
 from qgis.core import (
     QgsVectorLayer,
     QgsGraduatedSymbolRenderer,
@@ -170,8 +172,17 @@ def ranks_for_hazard(features, field, classify, *, max_rank=6):
 
     surge_values = [feature[constants.field_tokyo_surge] for feature in features]
     order = sorted(range(len(surge_values)), key=surge_values.__getitem__)
+    # Treat relative differences from geometry calculations as ties when ranking surge.
+    tolerance = 1e-10
+    ordered_values = []
+    for index in order:
+        value = surge_values[index]
+        if ordered_values and isclose(value, ordered_values[-1], rel_tol=tolerance):
+            value = ordered_values[-1]
+        ordered_values.append(value)
+
     surge_ranks = [0] * len(order)
-    for index, rank in zip(order, classify([surge_values[index] for index in order])):
+    for index, rank in zip(order, classify(ordered_values)):
         surge_ranks[index] = rank
     return combine_tsunami_and_surge_ranks(ranks, surge_ranks, max_rank)
 

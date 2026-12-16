@@ -15,9 +15,10 @@ from qgis.core import (
 )
 from qgis.gui import QgsMessageBar
 
-from converter.mesh_score_classifier import calculate_tcg_score
+from converter.mesh_score_classifier import calculate_tcg_score, ranks_for_hazard
 from converter.seamless2hmg import seamless2hmg_tokyo_surge, seamless2hmg_tsunami, tokyo_bay_surge_source
 from output.game_data_exporter import GAME_FIELDS, export_game_data, export_processing_data
+from scoring.classification import classify_standard_deviation_ranks, classify_tcg_ranks
 from scoring.qgis_layer import OUTPUT_FIELDS, calculate_hazard_total, calculate_layer_scores
 from ui.hmg_data_classifier import HMGDataClassifier
 
@@ -125,6 +126,33 @@ def test_ordinary_export_preserves_hazard_total_without_game_fields(tmp_path):
     assert [row["hazard"] for row in layer.getFeatures()] == [0, 1, 3, 6]
     assert "HZD" in layer.fields().names()
     assert not list(tmp_path.glob("*_saigaiboueitai.*"))
+
+
+def _coastal_features(surge_values):
+    layer = QgsVectorLayer("Polygon?field=tsunami:double&field=tokyo_surge:double", "coast", "memory")
+    features = []
+    for value in surge_values:
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes([0.0, value])
+        features.append(feature)
+    return features
+
+
+def test_tokyo_surge_geometry_roundoff_gets_equal_ranks_without_changing_risk():
+    # Windows QGIS 3.44.16 returned these two values for equal inundation volumes.
+    values = [1943.9999997913837, 1943.999999731779, 0.0, 0.0]
+    features = _coastal_features(values)
+    assert ranks_for_hazard(features, "tsunami", classify_tcg_ranks) == [5, 5, 0, 0]
+    assert ranks_for_hazard(features, "tsunami", classify_standard_deviation_ranks) == [1, 1, 0, 0]
+    assert [feature["tokyo_surge"] for feature in features] == values
+
+
+def test_tokyo_surge_keeps_distinct_risks_and_does_not_merge_positive_with_zero():
+    features = _coastal_features([1944.0, 0.0, 1943.99999, 0.0])
+    assert ranks_for_hazard(features, "tsunami", classify_tcg_ranks) == [5, 0, 3, 0]
+    assert ranks_for_hazard(features, "tsunami", classify_standard_deviation_ranks) == [5, 0, 1, 0]
+    features = _coastal_features([0.0, 1e-13])
+    assert ranks_for_hazard(features, "tsunami", classify_tcg_ranks) == [0, 5]
 
 
 def test_tokyo_surge_only_adjusts_mixed_meshes_and_a40_matches_t_tsunami(tmp_path):
