@@ -20,12 +20,14 @@ WORLD_LIMIT = math.pi * 6378137.0
 
 def xyz_frame(board):
     """Use the centered A1 landscape frame of the game's original export."""
-    first, last = board[1], board[49]
-    center_x = (first.xMinimum() + last.xMaximum()) / 2
-    center_y = (first.yMaximum() + last.yMinimum()) / 2
+    # Each outer row and column has a cell, even if a corner is absent.
+    boxes = board.values()
+    center_x = (min(b.xMinimum() for b in boxes) + max(b.xMaximum() for b in boxes)) / 2
+    center_y = (min(b.yMinimum() for b in boxes) + max(b.yMaximum() for b in boxes)) / 2
+    side = next(iter(boxes)).width()
     # Each board cell represents 60 mm on the 841 by 594 mm sheet.
-    half_width = first.width() * 841 / 120
-    half_height = first.height() * 594 / 120
+    half_width = side * 841 / 120
+    half_height = side * 594 / 120
     frame = QgsRectangle(center_x - half_width, center_y - half_height,
                          center_x + half_width, center_y + half_height)
     world = QgsRectangle(-WORLD_LIMIT, -WORLD_LIMIT, WORLD_LIMIT, WORLD_LIMIT)

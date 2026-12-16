@@ -5,6 +5,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QPixmap
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -19,6 +20,7 @@ from qgis.gui import QgsFileWidget
 
 from constants import HILLSHADE_OPACITY
 from output.game_detail_images import (
+    GRID_SIZE,
     DetailImageError,
     export_detail_images,
     geotiff_background,
@@ -43,9 +45,7 @@ class GameDetailTab(QWidget):
         self.opacity.setRange(0, 100)
         self.opacity.setSuffix(" %")
         self.opacity.setValue(round(HILLSHADE_OPACITY * 100))
-        self.preview_cell = QSpinBox(self)
-        self.preview_cell.setRange(1, 49)
-        self.preview_cell.setValue(25)
+        self.preview_cell = QComboBox(self)
         self.preview_button = QPushButton("プレビューを表示", self)
         self.preview_button.clicked.connect(self.preview)
         self.preview_image = QLabel(self)
@@ -55,7 +55,7 @@ class GameDetailTab(QWidget):
         self.preview_image.setToolTip("プレビューは出力用の地図を縮小して表示します。")
         self.output_folder = QgsFileWidget(self)
         self.output_folder.setStorageMode(QgsFileWidget.GetDirectory)
-        self.export_button = QPushButton("拡大画像49枚をWebP出力", self)
+        self.export_button = QPushButton("拡大画像をWebP出力", self)
         self.export_button.clicked.connect(self.export)
         self.xyz_button = QPushButton(f"背景タイルをWebP出力（ズーム{XYZ_ZOOM}）", self)
         self.xyz_button.clicked.connect(lambda: self.export(xyz=True))
@@ -69,7 +69,7 @@ class GameDetailTab(QWidget):
         preview_controls.addWidget(self.preview_cell)
         preview_controls.addWidget(self.preview_button)
         preview_controls.addStretch()
-        layout.addRow("プレビューするマスID", preview_controls)
+        layout.addRow("画像番号（左上から右へ）", preview_controls)
         layout.addRow(self.preview_image)
         attribution = QLabel('背景の出典：<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院・地理院タイル</a>', self)
         attribution.setOpenExternalLinks(True)
@@ -82,11 +82,24 @@ class GameDetailTab(QWidget):
         layout.addRow(export_actions)
 
         self.use_geotiff.toggled.connect(self._update_source)
-        self.board_file.fileChanged.connect(self._clear_preview)
+        self.board_file.fileChanged.connect(self._update_board)
         self.geotiff_file.fileChanged.connect(self._clear_preview)
         self.opacity.valueChanged.connect(self._clear_preview)
-        self.preview_cell.valueChanged.connect(self._clear_preview)
+        self.preview_cell.currentIndexChanged.connect(self._clear_preview)
         self._update_source(False)
+
+    def _update_board(self, path):
+        self.preview_cell.clear()
+        self.export_button.setText("拡大画像をWebP出力")
+        try:
+            board = load_board(path)
+        except (DetailImageError, QgsCsException, OSError) as error:
+            self.preview_image.setText(str(error))
+            return
+        for position in board:
+            self.preview_cell.addItem(str(position), position)
+        self.preview_cell.setCurrentIndex(self.preview_cell.findData(25) if 25 in board else 0)
+        self.export_button.setText(f"拡大画像{len(board)}枚をWebP出力")
 
     def _update_source(self, use_geotiff):
         self.geotiff_file.setEnabled(use_geotiff)
@@ -107,7 +120,10 @@ class GameDetailTab(QWidget):
     def preview(self):
         try:
             board, layers = self._source()
-            image = render_background(layers, board[self.preview_cell.value()])
+            position = self.preview_cell.currentData()
+            if position not in board:
+                raise DetailImageError("盤面のGeoJSONを選び直してください。")
+            image = render_background(layers, board[position])
         except (DetailImageError, QgsCsException, OSError) as error:
             QMessageBox.warning(self, "拡大画像のプレビュー", str(error))
             return
@@ -134,8 +150,8 @@ class GameDetailTab(QWidget):
                 total = len(board)
                 destination = root / "detail"
                 overwrite = any((destination / f"tile_{i}.{suffix}").exists()
-                                for i in board for suffix in ("png", "webp"))
-                prompt = f"既存のマス画像をWebPに入れ替えますか？\n{destination}"
+                                for i in range(1, GRID_SIZE ** 2 + 1) for suffix in ("png", "webp"))
+                prompt = f"既存の1〜49番の画像を今回の{total}枚に入れ替えますか？欠番の古い画像も削除します。\n{destination}"
             if overwrite and QMessageBox.question(
                 self, "画像の上書き", prompt,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,

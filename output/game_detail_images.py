@@ -68,26 +68,36 @@ def load_board(geojson_path):
             raise DetailImageError(f"マス{mesh_id}がWebメルカトル上の四角形ではありません。")
         cells[mesh_id] = box
 
-    ids = range(1, GRID_SIZE ** 2 + 1)
-    if set(cells) != set(ids):
-        raise DetailImageError("IDが1〜49の7×7盤面を選んでください。")
+    return _position_cells(cells)
 
-    first = cells[1]
-    west, north = first.xMinimum(), first.yMaximum()
-    side = (cells[49].xMaximum() - west) / GRID_SIZE
-    if side <= 0:
-        raise DetailImageError("盤面のマスIDと座標の並びが一致しません。")
-    normalized = {}
-    for mesh_id in ids:
-        row, col = divmod(mesh_id - 1, GRID_SIZE)
+
+def _position_cells(cells):
+    """Number playable cells west to east, starting in the northwest."""
+    if not cells or len(cells) > GRID_SIZE ** 2:
+        raise DetailImageError("7×7の盤面に収まるマスを選んでください。")
+    west = min(box.xMinimum() for box in cells.values())
+    east = max(box.xMaximum() for box in cells.values())
+    north = max(box.yMaximum() for box in cells.values())
+    south = min(box.yMinimum() for box in cells.values())
+    side = (east - west) / GRID_SIZE
+    if (not math.isfinite(side) or side <= GRID_TOLERANCE
+            or not math.isclose(north - south, east - west, abs_tol=GRID_TOLERANCE, rel_tol=0)):
+        raise DetailImageError("7×7の範囲を特定できません。外周の行・列とマスの大きさを確認してください。")
+    board = {}
+    for mesh_id, actual in cells.items():
+        col = math.floor((actual.center().x() - west) / side)
+        row = math.floor((north - actual.center().y()) / side)
         expected = QgsRectangle(west + col * side, north - (row + 1) * side,
                                 west + (col + 1) * side, north - row * side)
-        actual = cells[mesh_id]
-        if not all(math.isclose(a, b, abs_tol=GRID_TOLERANCE, rel_tol=0)
-                   for a, b in zip(_bounds(actual), _bounds(expected))):
-            raise DetailImageError(f"マス{mesh_id}の位置が7×7の盤面と一致しません。")
-        normalized[mesh_id] = expected
-    return normalized
+        if not (0 <= row < GRID_SIZE and 0 <= col < GRID_SIZE and all(
+                math.isclose(a, b, abs_tol=GRID_TOLERANCE, rel_tol=0)
+                for a, b in zip(_bounds(actual), _bounds(expected)))):
+            raise DetailImageError(f"マスID {mesh_id}の位置または大きさが7×7の盤面と一致しません。")
+        position = row * GRID_SIZE + col + 1
+        if position in board:
+            raise DetailImageError(f"盤面の{position}番に複数のマスが重なっています。")
+        board[position] = expected
+    return dict(sorted(board.items()))
 
 
 def _bounds(rectangle):
@@ -174,15 +184,18 @@ def export_detail_images(board, layers, output_folder, progress):
             shutil.copytree(destination, staging, symlinks=True)
         else:
             staging.mkdir()
-        for completed, (mesh_id, extent) in enumerate(board.items()):
+        # Remove stale numbered images only in the staged copy, including newly absent cells.
+        for position in range(1, GRID_SIZE ** 2 + 1):
+            for suffix in ("png", "webp"):
+                (staging / f"tile_{position}.{suffix}").unlink(missing_ok=True)
+        for completed, (position, extent) in enumerate(board.items()):
             if not progress(completed):
                 return None
             try:
                 image = render_background(layers, extent)
             except DetailImageError as error:
-                raise DetailImageError(f"マス{mesh_id}: {error}") from error
-            (staging / f"tile_{mesh_id}.png").unlink(missing_ok=True)
-            save_webp(image, staging / f"tile_{mesh_id}.webp")
+                raise DetailImageError(f"マス{position}: {error}") from error
+            save_webp(image, staging / f"tile_{position}.webp")
         if not progress(len(board)):
             return None
         write_webp_format(staging)
