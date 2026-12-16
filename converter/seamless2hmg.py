@@ -31,11 +31,7 @@ from converter import flood_area
 from converter.inundation_updates import inundation_updates, tokyo_bay_extent
 from converter.sediment_tiles import SedimentTiles
 from converter.inundation_categories import (
-    FLOOD_V1_DEPTHS,
-    FLOOD_V1_FIELDS,
-    FLOOD_V2_DEPTHS,
-    FLOOD_V2_FIELDS,
-    FLOOD_V2_LEGACY_FIELDS,
+    flood_depth_fields,
     STORM_SURGE_DEPTHS,
     tsunami_category_depths,
     validate_categories,
@@ -407,46 +403,26 @@ def _adjust_inland_score(layer: QgsVectorLayer, hazard_field: str) -> QgsVectorL
 
 
 def _make_depth_sql(kozui_layer: QgsVectorLayer, source_name=None) -> str:
-    fields = {name.lower(): name for name in kozui_layer.fields().names()}
     cases, zero_cases = [], []
-    formats = (
-        (FLOOD_V1_FIELDS, FLOOD_V1_DEPTHS),
-        (FLOOD_V2_LEGACY_FIELDS, FLOOD_V2_DEPTHS),
-        (FLOOD_V2_FIELDS, FLOOD_V2_DEPTHS),
-    )
-    for candidates, depths in formats:
-        for canonical in candidates:
-            field = fields.get(canonical.lower())
-            if field is None:
-                continue
+    for field, depths, modern_fields in flood_depth_fields(kozui_layer.fields().names()):
+        request = QgsFeatureRequest()
+        guard = ""
+        if modern_fields:
+            old_row = " AND ".join(f'"{name}" IS NULL' for name in modern_fields)
+            request.setFilterExpression(old_row)
+            guard = old_row + " AND "
 
-            request = QgsFeatureRequest()
-            guard = ""
-            if canonical in FLOOD_V2_LEGACY_FIELDS:
-                # In a merged layer the modern fields are NULL on old rows.
-                # The rank and extra attributes identify rows of the river schema
-                # even if the modern depth rank itself is NULL.
-                modern_fields = [
-                    fields[name.lower()]
-                    for digit in "5678"
-                    if (name := canonical[:-1] + digit).lower() in fields
-                ]
-                if modern_fields:
-                    old_row = " AND ".join(f'"{name}" IS NULL' for name in modern_fields)
-                    request.setFilterExpression(old_row)
-                    guard = old_row + " AND "
-
-            request.setFlags(QgsFeatureRequest.NoGeometry)
-            request.setSubsetOfAttributes([field], kozui_layer.fields())
-            validate_categories(
-                "洪水", field,
-                (None if f[field] == NULL else f[field] for f in kozui_layer.getFeatures(request)),
-                depths,
-            )
-            expression = f'{guard}CAST("{field}" AS REAL)'
-            for code, depth in depths.items():
-                cases.append(f"WHEN {expression} = {code} THEN {depth}")
-            zero_cases.append(f"WHEN {expression} = 0 THEN 0")
+        request.setFlags(QgsFeatureRequest.NoGeometry)
+        request.setSubsetOfAttributes([field], kozui_layer.fields())
+        validate_categories(
+            "洪水", field,
+            (None if f[field] == NULL else f[field] for f in kozui_layer.getFeatures(request)),
+            depths,
+        )
+        expression = f'{guard}CAST("{field}" AS REAL)'
+        for code, depth in depths.items():
+            cases.append(f"WHEN {expression} = {code} THEN {depth}")
+        zero_cases.append(f"WHEN {expression} = 0 THEN 0")
 
     if not cases:
         raise ValueError("洪水の浸水区分フィールドが見つかりません。")

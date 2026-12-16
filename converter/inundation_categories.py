@@ -33,6 +33,27 @@ FLOOD_V1_DEPTHS = {
 
 FLOOD_V2_DEPTHS = {1: 0.2, 2: 2, 3: 3.6, 4: 7, 5: 14, 6: 25}
 
+def flood_depth_fields(names):
+    """Yield the rank field, lookup and columns that distinguish modern river rows."""
+    fields = {name.lower(): name for name in names}
+    for candidates, depths in (
+        (FLOOD_V1_FIELDS, FLOOD_V1_DEPTHS),
+        (FLOOD_V2_LEGACY_FIELDS, FLOOD_V2_DEPTHS),
+        (FLOOD_V2_FIELDS, FLOOD_V2_DEPTHS),
+    ):
+        for canonical in candidates:
+            field = fields.get(canonical.lower())
+            if field is None:
+                continue
+            modern = []
+            if canonical in FLOOD_V2_LEGACY_FIELDS:
+                modern = [
+                    fields[name.lower()] for digit in "5678"
+                    if (name := canonical[:-1] + digit).lower() in fields
+                ]
+            yield field, depths, modern
+
+
 TSUNAMI_DEPTHS = {
     "～ 0.3m未満": 0.1,
     "0.01m以上 ～ 0.3m未満": 0.1,
@@ -113,7 +134,7 @@ def tsunami_category_depths(values):
     for label, depth in TSUNAMI_DEPTHS.items():
         depths_by_key.setdefault(_tsunami_label_key(label), set()).add(depth)
     depths = dict(TSUNAMI_DEPTHS)
-    values = list(values)
+    values = Counter(values)
     for label in set(values) - depths.keys():
         if not isinstance(label, str):
             continue
@@ -179,11 +200,12 @@ def validate_categories(hazard_name, field_name, values, allowed_values):
     """NULLと0を許容し、それ以外の未対応値があれば件数付きで例外にする。"""
 
     unknown = Counter()
-    for value in values:
+    counts = values.items() if isinstance(values, Counter) else ((v, 1) for v in values)
+    for value, count in counts:
         if value is None or _is_zero(value):
             continue
         if not _matches_allowed(value, allowed_values):
-            unknown[str(value)] += 1
+            unknown[str(value)] += count
 
     if unknown:
         raise UnknownInundationCategoryError(

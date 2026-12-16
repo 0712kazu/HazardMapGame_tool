@@ -17,7 +17,7 @@ def _polygon(x, properties=None):
         "type": "FeatureCollection",
         "features": [{
             "type": "Feature",
-            "properties": {"A40_003": "0.5m未満"} if properties is None else properties,
+            "properties": {"A40_003": "0.3m未満"} if properties is None else properties,
             "geometry": {"type": "Polygon", "coordinates": [
                 [[x, 35], [x + 0.01, 35], [x + 0.01, 35.01], [x, 35]]
             ]},

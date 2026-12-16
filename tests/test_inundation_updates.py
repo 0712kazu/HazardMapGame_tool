@@ -202,3 +202,45 @@ def test_surge_append_to_legacy_master_keeps_unknown_year(qgis_app, tmp_path):
     assert (result.imported, result.skipped, result.errors) == (2, 1, [])
     layer = QgsVectorLayer(str(master), "surge", "ogr")
     assert [f["hmg_year"] for f in layer.getFeatures()] == [NULL, 2025, NULL]
+
+
+def test_invalid_delivery_is_rejected_before_writing_and_can_be_corrected(tmp_path):
+    from converter.import_history import import_history
+
+    for hazard, load, field, extra, valid, invalid in (
+        ("洪水", import_flood_files, "A31_205", {"A31_201": "8303080418"}, 3, 99),
+        ("津波", import_tsunami_files, "A40_003", {"A40_002": "14"}, "0.5m以上〜1.0m未満", "不明"),
+        ("高潮", import_surge_files, "A49_003", {"A49_002": "13"}, "0.5m未満", "不明"),
+    ):
+        folder = tmp_path / field
+        source = folder / "input"
+        source.mkdir(parents=True)
+        master = folder / "master.gpkg"
+        delivery = source / "addition.geojson"
+        good = _feature(61, 79, {**extra, field: valid})
+        bad = _feature(81, 99, {**extra, field: invalid})
+        _write(delivery, [good, bad, bad])
+        result = load(source, master)
+        assert result.imported == 0 and not master.exists()
+        assert len(result.errors) == 1
+        for expected in (hazard, field, str(invalid), "2件", delivery.name):
+            assert expected in result.errors[0]
+
+        _write(source / "base.geojson", [_feature(21, 39, {**extra, field: valid})])
+        result = load(source, master)
+        assert result.imported == 1 and len(result.errors) == 1
+        history = import_history(folder)
+        generations = inundation_updates(master)
+        original = master.read_bytes()
+        result = load(source, master)
+        assert (result.imported, result.skipped, len(result.errors)) == (0, 1, 1)
+        assert master.read_bytes() == original
+        assert len(history) == 1 and import_history(folder) == history
+        assert inundation_updates(master) == generations
+
+        _write(delivery, [good, _feature(81, 99, {**extra, field: valid})])
+        result = load(source, master)
+        assert (result.imported, result.skipped, result.errors) == (1, 1, [])
+        assert len(import_history(folder)) == 2
+        assert QgsVectorLayer(str(master), hazard, "ogr").featureCount() == 3
+        assert load(source, master).skipped == 2

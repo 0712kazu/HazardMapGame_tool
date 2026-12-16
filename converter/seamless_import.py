@@ -1,5 +1,6 @@
 """Discover vector deliveries, skip matching payloads, and import independently."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -11,6 +12,9 @@ from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
 from converter.import_history import already_imported, record_import
+from converter.inundation_categories import (
+    STORM_SURGE_DEPTHS, flood_depth_fields, tsunami_category_depths, validate_categories,
+)
 from converter.inundation_updates import last_feature_id, record_inundation_updates
 from converter.vector_import import append_in_transaction, translate_to_gpkg
 from hmg_utils import extract_sjis_zip
@@ -178,6 +182,36 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
         lock.unlock()
 
 
+def _validate_inundation_source(layer, hazard):
+    """Check the complete file before any schema migration, import or history write."""
+    fields = {f.GetName(): i for i, f in enumerate(layer.schema)}
+    if hazard == "洪水":
+        columns = list(flood_depth_fields(fields))
+    else:
+        name, depths = {"津波": ("A40_003", None), "高潮": ("A49_003", STORM_SURGE_DEPTHS)}[hazard]
+        columns = [(f, depths, []) for f in fields if f.upper() == name]
+    if not columns:
+        raise ValueError(f"{hazard}の浸水区分フィールドが見つかりません。")
+
+    # Scan each delivery once, retaining only counts of distinct labels.
+    counts = {field: Counter() for field, _, _ in columns}
+    checks = [(fields[f], [fields[g] for g in guards], counts[f]) for f, _, guards in columns]
+    layer.ResetReading()
+    try:
+        for feature in layer:
+            for index, guards, counter in checks:
+                if guards and any(feature.IsFieldSetAndNotNull(g) for g in guards):
+                    continue
+                counter[feature.GetField(index)] += 1
+    finally:
+        layer.ResetReading()
+    for field, depths, _ in columns:
+        if hazard == "津波":
+            tsunami_category_depths(counts[field])
+        else:
+            validate_categories(hazard, field, counts[field], depths)
+
+
 def import_vectors(root_directory, destination, hazard, *, accepts=None, source_sql=None,
                    before_append=None, formats=(".shp", ".geojson"), review=None,
                    track_inundation=False, verify=None):
@@ -239,6 +273,8 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                 if _payload_digest(item.path) != item.digest:
                     raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
                 with _open_vector(item.path) as source:
+                    if track_inundation:
+                        _validate_inundation_source(source.GetLayer(), hazard)
                     sql = source_sql(source, item) if source_sql else None
                     imported = _commit(
                         destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify,
