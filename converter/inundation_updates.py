@@ -6,13 +6,21 @@ import sqlite3
 from uuid import uuid4
 
 from osgeo import osr
-from qgis.core import QgsGeometry
+from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry, QgsProject, QgsRectangle
 
 from converter.flood_area import AREA_TOLERANCE, _polygon_parts, tiles_for_extent
 from converter.import_history import execute_sql
 
 
 TABLE = "gpkgext_hmg_inundation_updates"
+
+
+def tokyo_bay_extent(crs):
+    # Exclude Tokyo's islands, using the same boundary for import and scoring.
+    transform = QgsCoordinateTransform(
+        QgsCoordinateReferenceSystem("EPSG:4326"), crs, QgsProject.instance(),
+    )
+    return transform.transformBoundingBox(QgsRectangle(139.0, 35.3, 140.0, 36.2))
 
 
 def last_feature_id(dataset, name):
@@ -28,7 +36,7 @@ def last_feature_id(dataset, name):
         dataset.ReleaseResultSet(rows)
 
 
-def record_inundation_updates(dataset, name, previous_fid=None):
+def record_inundation_updates(dataset, name, previous_fid=None, *, tokyo_surge=False):
     layer = dataset.GetLayerByName(name)
     source_crs = layer.GetSpatialRef().Clone()
     target_crs = osr.SpatialReference()
@@ -39,9 +47,16 @@ def record_inundation_updates(dataset, name, previous_fid=None):
     if previous_fid is not None:
         fid = layer.GetFIDColumn().replace('"', '""')
         layer.SetAttributeFilter(f'"{fid}" > {int(previous_fid)}')
+    if tokyo_surge:
+        code = layer.GetLayerDefn().GetFieldIndex("A49_002")
+        if code < 0:
+            raise ValueError("高潮の都道府県コード「A49_002」が見つかりません。")
+        bay = tokyo_bay_extent(QgsCoordinateReferenceSystem("EPSG:3857"))
     affected = set()
     try:
         for feature in layer:
+            if tokyo_surge and str(feature.GetField(code)).strip() != "13":
+                continue
             source_geometry = feature.GetGeometryRef()
             if source_geometry is None or source_geometry.IsEmpty():
                 continue
@@ -50,6 +65,12 @@ def record_inundation_updates(dataset, name, previous_fid=None):
                 raise ValueError("浸水ポリゴンを更新区画の座標系に変換できません。")
             geometry = QgsGeometry()
             geometry.fromWkb(bytes(projected.ExportToWkb()))
+            if tokyo_surge and not bay.contains(geometry.boundingBox()):
+                if not bay.intersects(geometry.boundingBox()):
+                    continue
+                geometry = geometry.intersection(QgsGeometry.fromRect(bay))
+                if geometry.lastError():
+                    raise ValueError(f"東京湾の高潮の範囲を切り分けられません: {geometry.lastError()}")
             for part in _polygon_parts(geometry):
                 bounds = part.boundingBox()
                 for tile, extent in tiles_for_extent(bounds):

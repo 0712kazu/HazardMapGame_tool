@@ -151,7 +151,7 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
                         verify(source, target, destination.stem, None)
                     record_import(target, hazard, item)
                     if track_inundation:
-                        record_inundation_updates(target, destination.stem)
+                        record_inundation_updates(target, destination.stem, tokyo_surge=hazard == "高潮")
                 stage.replace(destination)
             return True
 
@@ -167,7 +167,7 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
                     verify(source, target, destination.stem, previous_fid)
                 record_import(target, hazard, item)
                 if track_inundation:
-                    record_inundation_updates(target, destination.stem, previous_fid)
+                    record_inundation_updates(target, destination.stem, previous_fid, tokyo_surge=hazard == "高潮")
                 if target.CommitTransaction() != ogr.OGRERR_NONE:
                     raise ValueError("マスターと取り込み記録を保存できません。")
             except Exception:

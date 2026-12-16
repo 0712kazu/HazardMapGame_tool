@@ -33,13 +33,14 @@ from constants import (
     OUTPUT_DIR,
     field_kozui,
     field_tsunami,
+    field_tokyo_surge,
 )
 from converter.flood_import import import_flood_files
 from converter.landuse import LanduseTiles, import_landuse_2021
 from converter.seamless_import import import_vectors
 from converter.seamless2hmg import prepare_imported_inundation_tiles
 from converter.sediment_tiles import SedimentTiles, import_sediment_files
-from converter.tsunami_import import import_tsunami_files
+from converter.tsunami_import import import_surge_files, import_tsunami_files
 from ui.import_history import review_import_sources, show_import_history
 from hmg_utils import (
     get_shapefiles_from_dir,
@@ -251,7 +252,11 @@ class Preprocessor:
         self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_DISASTER, "災害危険区域")
 
     def preprocess_surge(self, root_directory: str, output_directory: str):
-        self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_SURGE, "高潮")
+        path = os.path.join(output_directory, SEAMLESS_FILE_SURGE)
+        result = import_surge_files(root_directory, path, review=self._review)
+        self._report_result(SEAMLESS_FILE_SURGE, result)
+        if not result.cancelled:
+            self._prepare_inundation_updates(path, field_tokyo_surge, "東京湾の高潮の浸水区画")
 
     def preprocess_earthquake(self, root_directory: str, output_directory: str):
         self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_EARTHQUAKE, "地震")

@@ -7,7 +7,7 @@ import constants
 from converter import flood_area, seamless2hmg
 from converter.flood_import import import_flood_files
 from converter.inundation_updates import inundation_updates
-from converter.tsunami_import import import_tsunami_files
+from converter.tsunami_import import import_surge_files, import_tsunami_files
 
 
 def _feature(left, right, properties):
@@ -136,3 +136,69 @@ def test_gaps_between_parts_are_not_queued(qgis_app, tmp_path):
     _write(source / "flood.geojson", [feature])
     assert import_flood_files(source, master).imported == 1
     assert [update[:2] for update in inundation_updates(master)] == [(0, 0), (2, 0)]
+
+
+def _surge_feature(x, depth, code="13", northing=4238000):
+    feature = _feature(x + 1, x + 19, {"A49_002": code, "A49_003": depth})
+    for point in feature["geometry"]["coordinates"][0]:
+        point[1] += northing - 40
+    return feature
+
+
+def test_surge_prepares_only_tokyo_tiles_and_reuses_unchanged_cache(qgis_app, tmp_path):
+    source = tmp_path / "input"
+    source.mkdir()
+    master = tmp_path / "a49_storm_surge.gpkg"
+    _write(source / "A49-20_13.geojson", [
+        _surge_feature(15553000, "3m以上5m未満"), _surge_feature(15561000, "0.5m未満"),
+        _surge_feature(15533000, "0.5m未満", "14"),
+        _surge_feature(15533000, "0.5m未満", northing=4000000),
+    ])
+    field = constants.field_tokyo_surge
+    prepare = seamless2hmg.prepare_imported_inundation_tiles
+    with patch.object(seamless2hmg.QgsApplication, "qgisSettingsDirPath", return_value=str(tmp_path)):
+        assert import_surge_files(source, master).imported == 1
+        assert prepare(master, field, lambda *_: None) == (2, [])
+        history = seamless2hmg._tokyo_surge_layer(QgsVectorLayer(str(master), field, "ogr"))
+        cache = seamless2hmg._area_cache_directory(history, field, seamless2hmg._TOKYO_BAY_CACHE_VARIANT)
+        untouched = cache / "778_211"
+        path = _cache_file(untouched)
+        state = path.stat().st_mtime_ns, path.read_bytes()
+        del history
+        _write(source / "A49-25_13.geojson", [
+            _surge_feature(15553000, "0.5m未満"), _surge_feature(15553100, "0.5m未満"),
+        ])
+        result = import_surge_files(source, master)
+        assert (result.imported, result.skipped, result.errors) == (1, 1, [])
+        assert prepare(master, field, lambda *_: None) == (1, [])
+        layer = QgsVectorLayer(str(master), field, "ogr")
+        assert sorted(f["hmg_year"] for f in layer.getFeatures()) == [2020] * 4 + [2025] * 2
+        history = seamless2hmg._tokyo_surge_layer(layer)
+        with patch.object(seamless2hmg, "_build_area_tile", side_effect=AssertionError("unexpected build")):
+            assert prepare(master, field, lambda *_: None) == (0, [])
+            for col in (777, 778):
+                _, depths = seamless2hmg._prepare_area_tile(
+                    history, cache / f"{col}_211", flood_area.tile_extent(col, 211),
+                    flood_area.history_revision(history), None, QgsProcessingFeedback(),
+                )
+                expected = [0.2, 4.0] if col == 777 else [0.2]
+                assert sorted(f["depth"] for f in depths.getFeatures()) == expected
+        assert _cache_file(untouched) == path
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == state
+
+
+def test_surge_append_to_legacy_master_keeps_unknown_year(qgis_app, tmp_path):
+    from qgis.core import NULL
+    from converter.seamless_import import import_vectors
+
+    source = tmp_path / "input"
+    source.mkdir()
+    master = tmp_path / "a49_storm_surge.gpkg"
+    _write(source / "A49-20_13.geojson", [_surge_feature(15553000, "3m以上5m未満")])
+    assert import_vectors(source, master, "高潮").imported == 1
+    _write(source / "A49-25_13.geojson", [_surge_feature(15553100, "0.5m未満")])
+    _write(source / "undated.geojson", [_surge_feature(15553200, "0.5m未満")])
+    result = import_surge_files(source, master)
+    assert (result.imported, result.skipped, result.errors) == (2, 1, [])
+    layer = QgsVectorLayer(str(master), "surge", "ogr")
+    assert [f["hmg_year"] for f in layer.getFeatures()] == [NULL, 2025, NULL]

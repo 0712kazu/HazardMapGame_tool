@@ -28,7 +28,7 @@ from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
 from converter import flood_area
-from converter.inundation_updates import inundation_updates
+from converter.inundation_updates import inundation_updates, tokyo_bay_extent
 from converter.sediment_tiles import SedimentTiles
 from converter.inundation_categories import (
     FLOOD_V1_DEPTHS,
@@ -501,24 +501,21 @@ def _standardize_flood_depth(fixed, feedback):
         project.removeMapLayer(fixed.id())
 
 
-def _tokyo_bay_extent(crs):
-    # Exclude Tokyo's islands; prefecture attributes identify the Tokyo side.
-    geographic = QgsRectangle(139.0, 35.3, 140.0, 36.2)
-    transform = QgsCoordinateTransform(
-        QgsCoordinateReferenceSystem("EPSG:4326"), crs, QgsProject.instance(),
-    )
-    return transform.transformBoundingBox(geographic)
-
-
 def tokyo_bay_intersects(waku):
-    return _tokyo_bay_extent(waku.crs()).intersects(waku.extent())
+    return tokyo_bay_extent(waku.crs()).intersects(waku.extent())
 
 
 def tokyo_bay_surge_source(surge, waku):
     transform = QgsCoordinateTransform(waku.crs(), surge.crs(), QgsProject.instance())
-    bounds = _tokyo_bay_extent(surge.crs()).intersect(transform.transformBoundingBox(waku.extent()))
+    bounds = tokyo_bay_extent(surge.crs()).intersect(transform.transformBoundingBox(waku.extent()))
     if bounds.isEmpty():
         return None
+    selected = _tokyo_surge_layer(surge)
+    request = QgsFeatureRequest().setFilterRect(bounds).setFlags(QgsFeatureRequest.ExactIntersect).setLimit(1)
+    return selected if next(selected.getFeatures(request), None) is not None else None
+
+
+def _tokyo_surge_layer(surge):
     code_column = surge.fields().lookupField("A49_002")
     if code_column < 0:
         raise ValueError("高潮の都道府県コード「A49_002」が見つかりません。")
@@ -529,15 +526,14 @@ def tokyo_bay_surge_source(surge, waku):
         tokyo = f"({surge.subsetString()}) AND ({tokyo})"
     if not selected.setSubsetString(tokyo):
         raise ValueError("東京都の高潮データを抽出できませんでした。")
-    request = QgsFeatureRequest().setFilterRect(bounds).setFlags(QgsFeatureRequest.ExactIntersect).setLimit(1)
-    return selected if next(selected.getFeatures(request), None) is not None else None
+    return selected
 
 
 def _standardize_tsunami_depth(layer, feedback, *, use_tokyo_surge=False):
     field = layer.fields().lookupField("A40_003")
     if field == -1:
         raise ValueError("津波の浸水区分フィールド「A40_003」が見つかりません。")
-    if use_tokyo_surge and _tokyo_bay_extent(layer.crs()).intersects(layer.extent()):
+    if use_tokyo_surge and tokyo_bay_extent(layer.crs()).intersects(layer.extent()):
         records = _tokyo_bay_records(layer, field, "A40_002", keep_tokyo=False)
     else:
         records = [(feature.geometry(), feature[field]) for feature in layer.getFeatures()]
@@ -560,7 +556,7 @@ def _tokyo_bay_records(layer, depth_field, code_field, *, keep_tokyo):
     prefecture = layer.fields().lookupField(code_field)
     if prefecture < 0:
         raise ValueError(f"都道府県コード「{code_field}」が見つかりません。")
-    extent = _tokyo_bay_extent(layer.crs())
+    extent = tokyo_bay_extent(layer.crs())
     frame = QgsGeometry.fromRect(extent)
     records = []
     for feature in layer.getFeatures():
@@ -650,11 +646,18 @@ def prepare_imported_inundation_tiles(path, field, progress):
     if not updates:
         return 0, []
     history = QgsVectorLayer(str(path), field, "ogr")
+    is_surge = field == constants.field_tokyo_surge
+    if is_surge and history.isValid():
+        history = _tokyo_surge_layer(history)
     revision = flood_area.history_revision(history)
     if not history.isValid() or revision is None:
         raise ValueError(f"浸水履歴を開けません: {path}")
-    standardize = _standardize_flood_depth if field == constants.field_kozui else _standardize_tsunami_depth
-    cache_dir = _area_cache_directory(history, field)
+    standardize = {
+        constants.field_kozui: _standardize_flood_depth,
+        constants.field_tsunami: _standardize_tsunami_depth,
+        constants.field_tokyo_surge: _standardize_tokyo_surge_depth,
+    }[field]
+    cache_dir = _area_cache_directory(history, field, _TOKYO_BAY_CACHE_VARIANT if is_surge else "")
     coastal_cache = (
         _area_cache_directory(history, field, _TOKYO_BAY_CACHE_VARIANT)
         if field == constants.field_tsunami else None
