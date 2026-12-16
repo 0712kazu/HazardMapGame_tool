@@ -197,3 +197,26 @@ def test_tokyo_surge_only_adjusts_mixed_meshes_and_a40_matches_t_tsunami(tmp_pat
         assert {row["id"]: row["A40"] for row in meshes.getFeatures()} == expected
     finally:
         project.removeMapLayers(list(set(project.mapLayers()) - existing_ids))
+
+
+def test_hzd_multiplier_display_rounding_does_not_change_scores(plugin):
+    from unittest.mock import patch
+
+    layer = _scoring_layer()
+    last = next(f for f in layer.getFeatures() if f["id"] == 4)
+    changes = {layer.fields().indexFromName(field): value for field, value in
+               (("t_flood", 3), ("t_sediment", 4), ("t_slope", 0), ("t_tsunami", 4))}
+    assert layer.dataProvider().changeAttributeValues({last.id(): changes})
+    classifier = plugin.main_window.hmg_data_classifier
+    classifier.hzd_target_maximum.setValue(15)
+    with patch("ui.hmg_data_classifier.ensure_hmg_basemaps"), patch(
+        "ui.hmg_data_classifier.configure_hmg_layer_tree"
+    ):
+        initial = classifier._calculate_game_scores(layer, recalculate_multiplier=True)
+        assert initial.hzd_multiplier == 15 / 11
+        assert classifier.hzd_multiplier.value() == 1.364
+        repeated = classifier._calculate_game_scores(layer)
+        assert repeated.hzd_multiplier == initial.hzd_multiplier
+        assert repeated.maximum_hzd == initial.maximum_hzd == 15
+        classifier.hzd_multiplier.setValue(1.375)
+        assert classifier._calculate_game_scores(layer).maximum_hzd == 16

@@ -3,7 +3,7 @@ from functools import partial
 from pathlib import Path
 import sqlite3
 
-from qgis.PyQt.QtCore import QTimer, QVariant
+from qgis.PyQt.QtCore import QSignalBlocker, QTimer, QVariant
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QCheckBox,
@@ -81,7 +81,7 @@ class HMGDataClassifier:
         self.main.pushButton_save_hmg_map.clicked.connect(self._save_hmg_map)
         self.main.pushButton_open_hmg_map.clicked.connect(self._open_hmg_map)
 
-        self.hzd_multiplier_initialized = False
+        self._hzd_multiplier_value = None
         self._hide_unused_hazard_controls()
         self._add_game_score_controls()
 
@@ -209,11 +209,14 @@ class HMGDataClassifier:
         score_layout.addWidget(settings, 5, 0)
         self.main.pushButton_classify.setText("点数を計算／再計算")
 
+    def _set_hzd_multiplier(self, value):
+        # Keep the full calculated or stored value. The spin box rounds to 3 decimals.
+        self._hzd_multiplier_value = value
+        with QSignalBlocker(self.hzd_multiplier):
+            self.hzd_multiplier.setValue(1.0 if value is None else value)
+
     def _update_game_score_status(self, result):
-        self.hzd_multiplier.blockSignals(True)
-        self.hzd_multiplier.setValue(result.hzd_multiplier)
-        self.hzd_multiplier.blockSignals(False)
-        self.hzd_multiplier_initialized = True
+        self._set_hzd_multiplier(result.hzd_multiplier)
 
         status = (
             f"土砂・傾斜 最大: {result.maximum_a33} / "
@@ -233,12 +236,9 @@ class HMGDataClassifier:
         self.game_score_status.setText(status)
 
     def _calculate_game_scores(self, mesh_score_layer, recalculate_multiplier=False):
-        multiplier = None
-        if self.hzd_multiplier_initialized and not recalculate_multiplier:
-            multiplier = self.hzd_multiplier.value()
         result = calculate_layer_scores(
             mesh_score_layer,
-            hzd_multiplier=multiplier,
+            hzd_multiplier=None if recalculate_multiplier else self._hzd_multiplier_value,
             hzd_target_maximum=self.hzd_target_maximum.value(),
         )
         self._update_game_score_status(result)
@@ -258,8 +258,8 @@ class HMGDataClassifier:
         )
         score.triggerRepaint()
 
-    def _hzd_multiplier_changed(self, _value):
-        self.hzd_multiplier_initialized = True
+    def _hzd_multiplier_changed(self, value):
+        self._hzd_multiplier_value = value
         score = self.main.mesh_score_layer_combobox.currentLayer()
         if score is not None and "HZD" in score.fields().names():
             score.setCustomProperty(GAME_SCORES_STALE, True)
@@ -337,14 +337,12 @@ class HMGDataClassifier:
         saved_ranks = score.customProperty(ORDINARY_RANK_FIELDS)
         if not game_mode and saved_ranks is not None:
             self.main.pdf_exporter.restore_rank_selection(saved_ranks)
-        self.hzd_multiplier_initialized = False
+        saved_multiplier = None
         if game_mode and "hzd_multiplier" in score.fields().names():
             feature = next(score.getFeatures(QgsFeatureRequest().setLimit(1)), None)
             if feature is not None and isinstance(feature["hzd_multiplier"], (float, int)):
-                self.hzd_multiplier.blockSignals(True)
-                self.hzd_multiplier.setValue(feature["hzd_multiplier"])
-                self.hzd_multiplier.blockSignals(False)
-                self.hzd_multiplier_initialized = True
+                saved_multiplier = feature["hzd_multiplier"]
+        self._set_hzd_multiplier(saved_multiplier)
         ensure_hmg_basemaps()
         configure_hmg_layer_tree()
         self.canvas.setExtent(layers.get("waku", score).extent())
