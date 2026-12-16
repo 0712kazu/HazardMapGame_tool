@@ -145,3 +145,72 @@ def test_landuse_updates_only_the_changed_sheet(tmp_path):
         assert sorted((f["L03b_001"], f["L03b_002"]) for f in dataset.GetLayer()) == [
             ("5239000000", "0200"), ("5339000000", "0700"),
         ]
+
+
+def test_flood_code_migration_preserves_old_ranks_and_backups(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    source = tmp_path / "input"
+    source.mkdir()
+    master = tmp_path / "a31_flood.gpkg"
+    (source / "old.geojson").write_text(_polygon(138, {"A31_201": 2}))
+    assert import_flood_files(source, master).imported == 1
+    (source / "new.geojson").write_text(_polygon(139, {"A31_201": 8303080418, "A31_205": 1}))
+    (source / "zero.geojson").write_text(_polygon(140, {"A31_201": "0303080419", "A31_205": 3}))
+    result = import_flood_files(source, master)
+    assert (result.imported, result.skipped, result.errors) == (2, 1, [])
+    backup, = (tmp_path / "backup").glob("*.gpkg")
+    with closing(sqlite3.connect(backup)) as db:
+        old = db.execute("SELECT fid, geom, A31_201 FROM a31_flood").fetchall()
+        assert len(old) == 1 and old[0][2] == 2
+    with closing(sqlite3.connect(master)) as db:
+        assert db.execute("SELECT fid, geom, CAST(A31_201 AS INTEGER) FROM a31_flood WHERE fid=1").fetchall() == old
+        assert db.execute("SELECT A31_201, A31_205 FROM a31_flood ORDER BY fid").fetchall() == [
+            ("2", None), ("8303080418", 1), ("0303080419", 3)]
+        assert db.execute("SELECT count(*) FROM rtree_a31_flood_geom").fetchone() == (3,)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert len(import_history(tmp_path)) == 3
+    assert import_flood_files(source, master).skipped == 3
+
+
+def test_flood_mismatch_rolls_back_schema_data_history_and_tiles(tmp_path):
+    from converter.inundation_updates import inundation_updates
+    from converter.vector_import import append_in_transaction
+
+    source = tmp_path / "input"
+    source.mkdir()
+    master = tmp_path / "a31_flood.gpkg"
+    (source / "old.geojson").write_text(_polygon(138, {"A31_101": 3}))
+    assert import_flood_files(source, master).imported == 1
+    before = import_history(tmp_path), inundation_updates(master)
+    (source / "new.geojson").write_text(_polygon(139, {"A31_101": 8303080419, "A31_105": 1}))
+
+    def corrupt(target, *args, **kwargs):
+        append_in_transaction(target, *args, **kwargs)
+        target.ExecuteSQL("UPDATE a31_flood SET A31_101='2147483647' WHERE fid=2")
+
+    with patch("converter.seamless_import.append_in_transaction", corrupt):
+        result = import_flood_files(source, master)
+    assert result.imported == 0 and len(result.errors) == 1
+    assert "河川コード A31_101" in result.errors[0] and "8303080419" in result.errors[0], result
+    assert (import_history(tmp_path), inundation_updates(master)) == before
+    with gdal.OpenEx(str(master), gdal.OF_VECTOR) as dataset:
+        layer = dataset.GetLayer()
+        assert layer.GetLayerDefn().GetFieldIndex("A31_105") == -1
+        assert [f["A31_101"] for f in layer] == [3]
+    assert import_flood_files(source, master).imported == 1
+
+
+def test_new_flood_master_stores_numeric_river_codes_as_text(tmp_path):
+    source = tmp_path / "input"
+    source.mkdir()
+    master = tmp_path / "a31_flood.gpkg"
+    (source / "new.geojson").write_text(_polygon(138, {"A31a_201": 8303080418, "A31a_205": 1}))
+    result = import_flood_files(source, master)
+    assert (result.imported, result.errors) == (1, [])
+    with gdal.OpenEx(str(master), gdal.OF_VECTOR) as dataset:
+        row = dataset.GetLayer().GetNextFeature()
+        assert row["A31a_201"] == "8303080418"
+        assert row["A31a_205"] == 1
+    assert not (tmp_path / "backup").exists()

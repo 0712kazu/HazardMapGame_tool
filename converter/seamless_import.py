@@ -133,7 +133,7 @@ def _update_dataset(path):
     return dataset
 
 
-def _commit(destination, source, item, hazard, temporary, sql, before_append, track_inundation):
+def _commit(destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify):
     lock = QLockFile(str(destination) + ".import.lock")
     lock.setStaleLockTime(0)
     if not lock.tryLock():
@@ -147,6 +147,8 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
                 stage = Path(directory) / destination.name
                 translate_to_gpkg(stage, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
                 with _update_dataset(stage) as target:
+                    if verify:
+                        verify(source, target, destination.stem, None)
                     record_import(target, hazard, item)
                     if track_inundation:
                         record_inundation_updates(target, destination.stem)
@@ -157,10 +159,12 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
             if target.StartTransaction() != ogr.OGRERR_NONE:
                 raise ValueError("マスターの保存処理を開始できません。")
             try:
-                previous_fid = last_feature_id(target, destination.stem) if track_inundation else None
+                previous_fid = last_feature_id(target, destination.stem) if track_inundation or verify else None
                 if before_append:
-                    before_append(target, item)
+                    before_append(target, item, source)
                 append_in_transaction(target, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
+                if verify:
+                    verify(source, target, destination.stem, previous_fid)
                 record_import(target, hazard, item)
                 if track_inundation:
                     record_inundation_updates(target, destination.stem, previous_fid)
@@ -176,7 +180,7 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
 
 def import_vectors(root_directory, destination, hazard, *, accepts=None, source_sql=None,
                    before_append=None, formats=(".shp", ".geojson"), review=None,
-                   track_inundation=False):
+                   track_inundation=False, verify=None):
     root = Path(root_directory).resolve()
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -237,7 +241,7 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                 with _open_vector(item.path) as source:
                     sql = source_sql(source, item) if source_sql else None
                     imported = _commit(
-                        destination, source, item, hazard, temporary, sql, before_append, track_inundation,
+                        destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify,
                     )
                 if imported:
                     result.imported += 1

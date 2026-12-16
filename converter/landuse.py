@@ -59,7 +59,7 @@ def _accept_landuse(layer, path):
     return True
 
 
-def _replace_landuse_sheet(target, item):
+def _replace_landuse_sheet(target, item, _source):
     # The 2021 master holds one snapshot per published mesh, including when the
     # same sheet is corrected later. Its previous import records stay in the master.
     sheet = SHEET_NAME.fullmatch(item.path.stem)[1]
