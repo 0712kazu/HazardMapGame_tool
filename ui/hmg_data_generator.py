@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
-from qgis.core import QgsProject, QgsRectangle, QgsVectorLayer, QgsPointXY
+from qgis.core import QgsProject, QgsRectangle, QgsPointXY
 from qgis.PyQt import QtCore
 from qgis.utils import iface
 
@@ -18,8 +18,7 @@ from hmg_utils import (
     add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
     hmg_hazard_view, is_hmg_layer, remove_layer, style_hmg_score_layer,
 )
-from converter.cache_location import check_cache_folder
-from converter.landuse import LanduseTiles, landuse_master_path
+from converter.processing_data import ProcessingData, readonly
 from converter.seamless2hmg import (
     seamless2hmg_kosui,
     seamless2hmg_custom,
@@ -30,7 +29,6 @@ from converter.seamless2hmg import (
     seamless2hmg_surge,
     seamless2hmg_tokyo_surge,
     tokyo_bay_intersects,
-    tokyo_bay_surge_source,
     seamless2hmg_earthquake,
     seamless2hmg_slope,
     seamless2hmg_landuse,
@@ -63,9 +61,8 @@ class HMGDataGenerator:
         # 都道府県リストを読み込む
         self.main.comboBox_pref.currentTextChanged.connect(self._on_pref_changed)
 
-        # Take csv file in data folder as default, and seamless data if provided
         self._set_shikuchoson_csv_data()
-        self.main.FileWidgetSeamlessDir.fileChanged.connect(
+        self.main.cache_folder.fileChanged.connect(
             self._set_shikuchoson_csv_data
         )
 
@@ -329,17 +326,14 @@ class HMGDataGenerator:
             QMessageBox.warning(self.main, "ログCSVを保存できません", str(error))
 
     def _set_shikuchoson_csv_data(self):
-        # Take csv file in data folder as default, and seamless data if provided
-        seamless_shikuchoson = os.path.join(
-            self.main.FileWidgetSeamlessDir.filePath(), constants.SEAMLESS_FILE_CITIES
-        )
-        if os.path.exists(seamless_shikuchoson):
-            self.pref_city_csv = seamless_shikuchoson
-        else:
+        # An incomplete path may be emitted while the user edits the folder.
+        try:
+            self.pref_city_csv = ProcessingData(self.main.cache_folder.filePath()).copied("city")
+        except (OSError, ValueError, KeyError):
+            self.pref_city_csv = None
+        if not self.pref_city_csv:
             self.pref_city_csv = os.path.join(
-                os.path.dirname(__file__),
-                constants.data_dir,
-                constants.SEAMLESS_FILE_CITIES,
+                os.path.dirname(__file__), constants.data_dir, constants.SEAMLESS_FILE_CITIES
             )
 
         # re-initialize pref-city list
@@ -488,9 +482,10 @@ class HMGDataGenerator:
         # set map to webmercator
         set_map_canvas_to_webmercator()
         try:
-            directory = self.main.FileWidgetSeamlessDir.filePath()
-            if directory and (Path(directory) / constants.SEAMLESS_FILE_LANDUSE_2021).is_file():
-                check_cache_folder(directory)
+            directory = self.main.cache_folder.filePath()
+            data = ProcessingData(directory) if directory else None
+            if data and self.main.radioButton_city.isChecked():
+                data.copied("city")  # A missing published CSV is not the built-in list.
             if self.main.radioButton_city.isChecked():
                 # 市区町村からメッシュを作成する
 
@@ -538,22 +533,13 @@ class HMGDataGenerator:
                 )
 
             # exclude offshore mesh (more than 90% of water)
-            landuse_path = landuse_master_path(self.main.FileWidgetSeamlessDir.filePath())
-            if landuse_path.is_file():
-                landuse_lyr = QgsVectorLayer(
-                    str(landuse_path),
-                    "landuse_merged",
-                    "ogr",
-                )
-                land_mask = None
-                if landuse_path.name == constants.SEAMLESS_FILE_LANDUSE_2021:
-                    land_mask = LanduseTiles(landuse_lyr).mask_for_frame(mesh_lyr)
+            if data and "l03" in data.layers:
+                land_mask = data.polygons("l03", mesh_lyr.extent(), mask=True)
                 mesh_lyr = exclude_offshore_mesh(
-                    mesh_lyr, landuse_lyr, self.main.spin_inland_percentage.value(),
-                    land_mask=land_mask,
+                    mesh_lyr, None, self.main.spin_inland_percentage.value(), land_mask=land_mask,
                 )
             else:
-                message = f"対象シームレスフォルダーに{constants.SEAMLESS_FILE_LANDUSE}がありません。\n"
+                message = "処理用データに土地利用がありません。\n"
                 message += "マスに陸域率を100%に指定します。"
                 QMessageBox.information(None, "お知らせ", message)
                 mesh_lyr = processing.run(
@@ -593,12 +579,6 @@ class HMGDataGenerator:
 
     def process_hmg(self):
         # error handling
-        if not self.main.FileWidgetSeamlessDir.filePath():
-            error_message = "エラーが発生しました。\n\n"
-            error_message += "シームレスフォルダーが設定していません。"
-            QMessageBox.information(None, "エラー", error_message)
-            return
-
         if not QgsProject.instance().mapLayersByName("waku"):
             error_message = "エラーが発生しました。\n\n"
             error_message += "「waku」レイヤがありません。"
@@ -616,12 +596,8 @@ class HMGDataGenerator:
 
         try:
             active = self.main.hmg_data_classifier.active_hazards()
-            directory = Path(self.main.FileWidgetSeamlessDir.filePath())
-            if any((directory / name).is_file() for name in (
-                constants.SEAMLESS_FILE_FLOOD, constants.SEAMLESS_FILE_TSUNAMI,
-                constants.SEAMLESS_FILE_SURGE, constants.SEAMLESS_FILE_SEDIMENTS,
-            )):
-                check_cache_folder(directory)
+            data = ProcessingData(self.main.cache_folder.filePath())
+            directory = data.root
             project = QgsProject.instance()
             waku_lyr = project.mapLayersByName("waku")[0]
             mesh_lyr = project.mapLayersByName("mesh")[0]
@@ -630,151 +606,60 @@ class HMGDataGenerator:
                 if layer.name().startswith("seamless_") and is_hmg_layer(layer)
             ]
 
-            # 土地利用
-            # clip data seamless data only
-            landuse_path = landuse_master_path(self.main.FileWidgetSeamlessDir.filePath())
-            remove_layer(f"seamless_{constants.field_landuse}")
-            if landuse_path.is_file():
-                landuse_lyr = QgsVectorLayer(
-                    str(landuse_path),
-                    "landuse_merged",
-                    "ogr",
-                )
-                if not landuse_lyr.isValid():
-                    raise ValueError(f"土地利用データを開けません: {landuse_path.name}")
-                seamless2hmg_landuse(landuse_lyr, waku_lyr)
+            bounds = waku_lyr.extent()
+            remove_layer("seamless_landuse")
+            if "l03" in data.layers:
+                landuse = data.polygons("l03", bounds)
+                if landuse.featureCount():
+                    seamless2hmg_landuse(landuse, waku_lyr)
 
-            # 洪水
-            kouzui_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_FLOOD,
-            )
-            if os.path.exists(kouzui_path):
-                kouzui_lyr = QgsVectorLayer(
-                    kouzui_path,
-                    "kouzui_merged",
-                    "ogr",
-                )
-                mesh_lyr = seamless2hmg_kosui(kouzui_lyr, waku_lyr, mesh_lyr, iface)
+            if "a31" in data.layers:
+                mesh_lyr = seamless2hmg_kosui(data, waku_lyr, mesh_lyr, iface)
                 hmg_processed.append(constants.field_kozui)
 
-            # 土砂
-            sediments_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_SEDIMENTS,
-            )
-            if os.path.exists(sediments_path):
-                sediments_lyr = QgsVectorLayer(
-                    sediments_path,
-                    "sediments_merged",
-                    "ogr",
-                )
-                if sediments_lyr:
-                    mesh_lyr = seamless2hmg_sediments(sediments_lyr, mesh_lyr, waku_lyr)
-                    hmg_processed.append(constants.field_sediments)
+            remove_layer("seamless_sediment")
+            if "a33" in data.layers:
+                mesh_lyr = seamless2hmg_sediments(data, mesh_lyr, waku_lyr)
+                hmg_processed.append(constants.field_sediments)
 
-            # 東京湾の補完用高潮は、都内の公表データだけを読み込む。
-            surge_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(), constants.SEAMLESS_FILE_SURGE,
-            )
-            use_tokyo_bay_sources = tokyo_bay_intersects(waku_lyr)
+            bay = tokyo_bay_intersects(waku_lyr)
             surge_lyr = None
-            if (use_tokyo_bay_sources or "surge" in active) and os.path.exists(surge_path):
-                surge_lyr = QgsVectorLayer(surge_path, "surge_merged", "ogr")
-            tokyo_surge = (
-                tokyo_bay_surge_source(surge_lyr, waku_lyr)
-                if use_tokyo_bay_sources and surge_lyr and surge_lyr.isValid() else None
+            if "a49" in data.layers and (bay or "surge" in active):
+                surge_lyr = data.polygons("a49", bounds)
+            supplement = bay and surge_lyr is not None and any(
+                str(f["A49_002"]).strip() == "13" for f in surge_lyr.getFeatures()
             )
-            if tokyo_surge is not None:
-                mesh_lyr = seamless2hmg_tokyo_surge(tokyo_surge, mesh_lyr, waku_lyr, iface)
+            if supplement:
+                mesh_lyr = seamless2hmg_tokyo_surge(data, mesh_lyr, waku_lyr, iface)
             else:
-                remove_layer(f"seamless_{constants.field_tokyo_surge}")
+                remove_layer("seamless_tokyo_surge")
 
-            # 津波
-            tsunami_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_TSUNAMI,
-            )
-            tsunami_lyr = QgsVectorLayer(tsunami_path, "tsunami_merged", "ogr") if os.path.exists(tsunami_path) else None
-            if tsunami_lyr and tsunami_lyr.isValid():
-                mesh_lyr = seamless2hmg_tsunami(
-                    tsunami_lyr, mesh_lyr, waku_lyr, iface, use_tokyo_surge=use_tokyo_bay_sources,
-                )
-                hmg_processed.append(constants.field_tsunami)
-            elif tokyo_surge is not None:
-                remove_layer(f"seamless_{constants.field_tsunami}")
-                mesh_lyr = processing.run("native:fieldcalculator", {
-                    "INPUT": mesh_lyr, "FIELD_NAME": constants.field_tsunami, "FIELD_TYPE": 0,
-                    "FORMULA": "0", "OUTPUT": "TEMPORARY_OUTPUT",
-                })["OUTPUT"]
+            if "a40" in data.layers or supplement:
+                mesh_lyr = seamless2hmg_tsunami(data, mesh_lyr, waku_lyr, iface, use_tokyo_surge=bay)
                 hmg_processed.append(constants.field_tsunami)
 
-            # 地すべり
-            jisuberi_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_LANDSLIP,
-            )
-            if "jisuberi" in active and os.path.exists(jisuberi_path):
-                jisuberi_lyr = QgsVectorLayer(
-                    jisuberi_path,
-                    "jisuberi_merged",
-                    "ogr",
-                )
-                if jisuberi_lyr:
-                    mesh_lyr = seamless2hmg_jisuberi(jisuberi_lyr, mesh_lyr, waku_lyr)
-                    hmg_processed.append(constants.field_jisuberi)
+            for key, hazard, calculate in (
+                ("a46", "jisuberi", seamless2hmg_jisuberi),
+                ("a48", "saigai", seamless2hmg_saigai),
+            ):
+                if hazard in active and key in data.layers:
+                    layer = readonly(data.copied(key), hazard)
+                    if not layer.isValid():
+                        raise ValueError(f"{key} の処理用データを開けません。")
+                    mesh_lyr = calculate(layer, mesh_lyr, waku_lyr)
+                    hmg_processed.append(getattr(constants, "field_" + hazard))
 
-            # 災害危険
-            saigai_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_DISASTER,
-            )
-            if "saigai" in active and os.path.exists(saigai_path):
-                saigai_lyr = QgsVectorLayer(
-                    saigai_path,
-                    "saigai_merged",
-                    "ogr",
-                )
-                if saigai_lyr:
-                    mesh_lyr = seamless2hmg_saigai(saigai_lyr, mesh_lyr, waku_lyr)
-                    hmg_processed.append(constants.field_saigai)
-
-            # 高潮
-            if "surge" in active and surge_lyr and surge_lyr.isValid():
+            if "surge" in active and surge_lyr is not None:
                 mesh_lyr = seamless2hmg_surge(surge_lyr, mesh_lyr, waku_lyr)
                 hmg_processed.append(constants.field_surge)
 
-            # 地震
-            earthquake_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_EARTHQUAKE,
-            )
-            if "earthquake" in active and os.path.exists(earthquake_path):
-                earthquake_lyr = QgsVectorLayer(
-                    earthquake_path,
-                    "earthquake_merged",
-                    "ogr",
-                )
-                if earthquake_lyr:
-                    mesh_lyr = seamless2hmg_earthquake(
-                        earthquake_lyr, mesh_lyr, waku_lyr
-                    )
-                    hmg_processed.append(constants.field_earthquake)
-
-            # 傾斜度
-            slope_path = os.path.join(
-                self.main.FileWidgetSeamlessDir.filePath(),
-                constants.SEAMLESS_FILE_SLOPE,
-            )
-            if os.path.exists(slope_path):
-                slope_lyr = QgsVectorLayer(
-                    slope_path,
-                    "slope_merged",
-                    "ogr",
-                )
-                if slope_lyr:
-                    mesh_lyr = seamless2hmg_slope(slope_lyr, mesh_lyr, waku_lyr)
-                    hmg_processed.append(constants.field_slope)
+            for key, hazard, calculate in (
+                ("b01", "earthquake", seamless2hmg_earthquake),
+                ("g04", "slope", seamless2hmg_slope),
+            ):
+                if hazard in active and key in data.layers:
+                    mesh_lyr = calculate(data.polygons(key, bounds), mesh_lyr, waku_lyr)
+                    hmg_processed.append(getattr(constants, "field_" + hazard))
 
             if "custom" in active:
                 name = self.main.custom_hmg_seamlessfilename.text().strip()
@@ -782,7 +667,7 @@ class HMGDataGenerator:
                     raise ValueError("追加災害のシームレスファイル名を入力してください。")
                 path = directory / (name if name.lower().endswith(".gpkg") else name + ".gpkg")
                 if path.is_file():
-                    layer = QgsVectorLayer(str(path), "hazard_custom_merged", "ogr")
+                    layer = readonly(path, "hazard_custom_merged")
                     if not layer.isValid():
                         raise ValueError(f"追加災害を開けません: {path.name}")
                     methods = {
@@ -802,7 +687,7 @@ class HMGDataGenerator:
 
             # if no seamless data , message it
             if len(hmg_processed) == 0:
-                message = "シームレスデータがありません。"
+                message = "対象の処理用データがありません。"
                 QMessageBox.information(None, "完了", message)
                 return
 

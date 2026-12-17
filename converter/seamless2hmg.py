@@ -16,6 +16,7 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsProcessingFeatureSourceDefinition,
     QgsProcessingFeedback,
+    QgsProcessingContext,
     QgsProviderRegistry,
     QgsProject,
     QgsVectorLayer,
@@ -27,6 +28,7 @@ from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
 from converter import flood_area
+from converter.processing_data import ProcessingData
 from converter.cache_location import tile_directory
 from converter.inundation_updates import inundation_updates, tokyo_bay_extent
 from converter.sediment_tiles import SedimentTiles
@@ -65,7 +67,7 @@ def _clip_with_valid_geometries(
     clipped = processing.run(
         "native:clip",
         {
-            "INPUT": QgsProcessingFeatureSourceDefinition(
+            "INPUT": input_layer if input_layer.providerType() == "memory" else QgsProcessingFeatureSourceDefinition(
                 input_layer.source(),
                 selectedFeaturesOnly=False,
                 featureLimit=-1,
@@ -441,15 +443,13 @@ def _clip_area_history(history, extent, feedback):
     feature.setGeometry(QgsGeometry.fromRect(extent))
     frame.dataProvider().addFeatures([feature])
     frame.updateExtents()
-    source = QgsProcessingFeatureSourceDefinition(
-        history.source(),
-        flags=qpfsd.FlagOverrideDefaultGeometryCheck,
-        geometryCheck=QgsFeatureRequest.GeometrySkipInvalid,
-    )
+    context = QgsProcessingContext()
+    context.setProject(QgsProject.instance())
+    context.setInvalidGeometryCheck(QgsFeatureRequest.GeometrySkipInvalid)
     extracted = processing.run(
         "native:extractbylocation",
-        {"INPUT": source, "PREDICATE": [0], "INTERSECT": frame, "OUTPUT": "TEMPORARY_OUTPUT"},
-        feedback=feedback,
+        {"INPUT": history, "PREDICATE": [0], "INTERSECT": frame, "OUTPUT": "TEMPORARY_OUTPUT"},
+        feedback=feedback, context=context,
     )["OUTPUT"]
     clipped = processing.run(
         "native:clip", {"INPUT": extracted, "OVERLAY": frame, "OUTPUT": "TEMPORARY_OUTPUT"},
@@ -712,7 +712,7 @@ def _area_weighted_hazard(
 ):
     message_bar = qgis_iface.messageBar()
     message_bar.clearWidgets()
-    progress_message = message_bar.createMessage(hazard, "20m区画を準備しています")
+    progress_message = message_bar.createMessage(hazard, "20m区画を集計しています")
     progress_bar = QProgressBar(progress_message)
     progress_bar.setRange(0, 0)
     progress_message.layout().addWidget(progress_bar)
@@ -720,20 +720,28 @@ def _area_weighted_hazard(
     try:
         extent = QgsRectangle(waku_lyr.extent())
         extent.combineExtentWith(mesh_lyr.extent())
-        revision = flood_area.history_revision(history)
         feedback = QgsProcessingFeedback()
-        cache_dir = _area_cache_directory(history, field, cache_variant) if revision else None
-        tiles = list(flood_area.tiles_for_extent(extent))
-        progress_bar.setRange(0, len(tiles))
         tile_cells, tile_depths = [], []
-
-        for completed, ((col, row), tile_extent) in enumerate(tiles, start=1):
-            cells, depths = _prepare_area_tile(
-                history, cache_dir / f"{col}_{row}" if cache_dir else None, tile_extent, revision, standardize, feedback,
-            )
-            tile_cells.append((tile_extent, cells))
-            tile_depths.append(depths)
-            progress_bar.setValue(completed)
+        if isinstance(history, ProcessingData):
+            revision = None
+            key = {"flood": "a31", "tsunami": "a40", "tokyo_surge": "a49"}[field]
+            for tile_extent, cells, depths in history.depths(key, extent, bay=bool(cache_variant)):
+                tile_cells.append((tile_extent, cells))
+                tile_depths.append(depths)
+        else:
+            # Direct-layer callers (legacy comparisons) retain the original algorithm.
+            revision = flood_area.history_revision(history)
+            cache_dir = _area_cache_directory(history, field, cache_variant) if revision else None
+            tiles = list(flood_area.tiles_for_extent(extent))
+            progress_bar.setRange(0, len(tiles))
+            for completed, ((col, row), tile_extent) in enumerate(tiles, start=1):
+                cells, depths = _prepare_area_tile(
+                    history, cache_dir / f"{col}_{row}" if cache_dir else None,
+                    tile_extent, revision, standardize, feedback,
+                )
+                tile_cells.append((tile_extent, cells))
+                tile_depths.append(depths)
+                progress_bar.setValue(completed)
 
         display = _area_display(tile_depths, waku_lyr, display_depth_field, feedback)
         result = mesh_lyr.materialize(QgsFeatureRequest())
@@ -822,7 +830,11 @@ def seamless2hmg_tornado(
 def seamless2hmg_sediments(
     sediments_lyr: QgsVectorLayer, mesh_lyr: QgsVectorLayer, waku_lyr: QgsVectorLayer
 ) -> QgsVectorLayer:
-    mask = SedimentTiles(sediments_lyr).mask_for_frame(waku_lyr)
+    if isinstance(sediments_lyr, ProcessingData):
+        polygons = sediments_lyr.polygons("a33", waku_lyr.extent(), mask=True)
+        mask = _clip_with_valid_geometries(polygons, waku_lyr)
+    else:
+        mask = SedimentTiles(sediments_lyr).mask_for_frame(waku_lyr)
     display_name = f"seamless_{constants.field_sediments}"
     remove_layer(display_name)
     if mask.featureCount() == 0:

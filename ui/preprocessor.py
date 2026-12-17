@@ -6,8 +6,10 @@ import subprocess
 import csv
 
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog, QPushButton
-from qgis.core import QgsVectorLayer
+from qgis.PyQt.QtWidgets import (
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
+    QMessageBox, QProgressDialog, QPushButton, QVBoxLayout,
+)
 
 from constants import (
     INPUT_DIR_KOZUI,
@@ -31,16 +33,12 @@ from constants import (
     SEAMLESS_FILE_CITIES,
     SEAMLESS_FILE_LANDUSE_2021,
     OUTPUT_DIR,
-    field_kozui,
-    field_tsunami,
-    field_tokyo_surge,
 )
-from converter.cache_location import check_cache_folder
+from converter import processing_data
 from converter.flood_import import import_flood_files
-from converter.landuse import LanduseTiles, import_landuse_2021
+from converter.landuse import import_landuse_2021
 from converter.seamless_import import import_vectors
-from converter.seamless2hmg import prepare_imported_inundation_tiles
-from converter.sediment_tiles import SedimentTiles, import_sediment_files
+from converter.sediment_tiles import import_sediment_files
 from converter.tsunami_import import import_surge_files, import_tsunami_files
 from ui.import_history import review_import_sources, show_import_history
 from hmg_utils import (
@@ -61,6 +59,8 @@ class Preprocessor:
         )
 
         self.main.pushButton_run_2.clicked.connect(self.run)
+        self.main.pushButton_run_2.setText("マスターに取り込む")
+        self.main.pushButton_publish.clicked.connect(self.publish_data)
         history_button = QPushButton("取り込み履歴", self.main)
         history_button.setObjectName("pushButton_import_history")
         history_button.clicked.connect(self._show_import_history)
@@ -148,17 +148,6 @@ class Preprocessor:
             QMessageBox.information(self.main, "エラー", "シームレスフォルダーを指定してください。")
             return
 
-        if any(widget.filePath() for widget in (
-            self.main.QgsFileWidget_kozui, self.main.QgsFileWidget_tsunami,
-            self.main.QgsFileWidget_surge, self.main.QgsFileWidget_sediments,
-            self.main.QgsFileWidget_tochiriyou,
-        )):
-            try:
-                check_cache_folder(directory)
-            except ValueError as error:
-                QMessageBox.warning(self.main, "キャッシュ保存先", str(error))
-                return
-
         self.seamless_processed = []
         self.import_errors = []
         imports = (
@@ -183,6 +172,8 @@ class Preprocessor:
         message = "\n".join(self.seamless_processed)
         if self.import_errors:
             message += "\n\n取り込み・処理できなかったデータ\n" + "\n".join(self.import_errors)
+        if self.seamless_processed:
+            message += "\n\n処理用データは変更していません。必要なときに「処理用データを作成・更新」を押してください。"
         QMessageBox.information(self.main, "処理結果", message.strip() or "データがありませんでした。")
 
     def _report_result(self, filename, result):
@@ -193,65 +184,84 @@ class Preprocessor:
         self.import_errors.extend(f"{filename} · {error}" for error in result.errors)
         return result.imported
 
-    def _with_tile_progress(self, label, prepare):
-        progress = QProgressDialog(f"{label}を準備しています", "", 0, 0, self.main)
-        progress.setCancelButton(None)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.show()
-        progress.setValue(0)
-
-        def report(completed, total):
-            progress.setLabelText(f"{label}を準備しています（{completed} / {total}）")
-            progress.setMaximum(total)
-            progress.setValue(completed)
-
+    def publish_data(self):
+        master = self.main.FileWidgetSeamlessDir.filePath()
+        destination = self.main.cache_folder.filePath()
         try:
-            return prepare(report)
-        finally:
-            progress.close()
+            states = processing_data.status(master, destination)
+            if not states:
+                raise ValueError("指定したフォルダーに対象のマスターがありません。")
+            dialog = QDialog(self.main)
+            dialog.setWindowTitle("処理用データを作成・更新")
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel(f"保存先　{destination}"))
+            layout.addWidget(QLabel("対象を選択してください。変更のない区画は再利用します。"))
+            checks = {}
+            for key, state in states.items():
+                check = QCheckBox(f"{processing_data.SOURCES[key][0]}　（{state}）")
+                check.setChecked(state != "作成済み")
+                layout.addWidget(check)
+                checks[key] = check
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            start = buttons.button(QDialogButtonBox.Ok)
+            start.setText("選択したデータを作成・更新")
+            def update_start():
+                start.setEnabled(any(check.isChecked() for check in checks.values()))
+            for check in checks.values():
+                check.toggled.connect(update_start)
+            update_start()
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if not dialog.exec():
+                return
+            keys = [key for key, check in checks.items() if check.isChecked()]
+            progress = QProgressDialog("処理用データを準備しています", "中止", 0, 0, self.main)
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            progress.show()
 
-    def _prepare_tiles(self, path, tile_class, label):
-        master = QgsVectorLayer(path, "seamless_master", "ogr")
-        self._with_tile_progress(label, tile_class(master).prepare)
+            def report(label, done, total):
+                progress.setLabelText(f"{label}　{done} / {total}" if total else f"{label}　対象区画を確認中")
+                progress.setMaximum(total)
+                progress.setValue(done)
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    raise ValueError("処理を中止しました。完了済みの種類は保存されています。")
 
-    def _prepare_inundation_updates(self, path, field, label):
-        completed, errors = self._with_tile_progress(
-            label, lambda report: prepare_imported_inundation_tiles(path, field, report),
-        )
-        if completed:
-            self.seamless_processed.append(f"{label}　更新 {completed}区画")
-        self.import_errors.extend(f"{label} · {error}" for error in errors)
+            try:
+                counts = processing_data.publish(master, destination, keys, report)
+            finally:
+                progress.close()
+                self.main.hmg_data_generator._set_shikuchoson_csv_data()
+            summary = "\n".join(f"{label}　{n}ファイル" for label, n in counts.items())
+            QMessageBox.information(self.main, "処理用データ", "作成・更新したファイル数\n" + summary)
+        except Exception as error:
+            QMessageBox.warning(self.main, "処理用データ", str(error))
 
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_LANDUSE_2021
         result = import_landuse_2021(root_directory, output_directory, review=self._review)
-        if self._report_result(filename, result):
-            self._prepare_tiles(os.path.join(output_directory, filename), LanduseTiles, "陸域ポリゴンの区画")
+        self._report_result(filename, result)
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_FLOOD
         path = os.path.join(output_directory, filename)
         result = import_flood_files(root_directory, path, review=self._review)
         self._report_result(filename, result)
-        if not result.cancelled:
-            self._prepare_inundation_updates(path, field_kozui, "洪水の浸水区画")
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_SEDIMENTS
         output_path = os.path.join(output_directory, filename)
         result = import_sediment_files(root_directory, output_path, review=self._review)
-        if self._report_result(filename, result):
-            self._prepare_tiles(output_path, SedimentTiles, "土砂災害警戒区域の区画")
+        self._report_result(filename, result)
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_TSUNAMI
         path = os.path.join(output_directory, filename)
         result = import_tsunami_files(root_directory, path, review=self._review)
         self._report_result(filename, result)
-        if not result.cancelled:
-            self._prepare_inundation_updates(path, field_tsunami, "津波の浸水区画")
 
     def _preprocess_polygons(self, root, directory, filename, hazard):
         result = import_vectors(root, os.path.join(directory, filename), hazard, review=self._review)
@@ -267,8 +277,6 @@ class Preprocessor:
         path = os.path.join(output_directory, SEAMLESS_FILE_SURGE)
         result = import_surge_files(root_directory, path, review=self._review)
         self._report_result(SEAMLESS_FILE_SURGE, result)
-        if not result.cancelled:
-            self._prepare_inundation_updates(path, field_tokyo_surge, "東京湾の高潮の浸水区画")
 
     def preprocess_earthquake(self, root_directory: str, output_directory: str):
         self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_EARTHQUAKE, "地震")

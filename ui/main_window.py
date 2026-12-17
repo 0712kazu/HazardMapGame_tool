@@ -19,7 +19,7 @@ class MainWindow(QDialog):
         )
 
         self._set_workflow_labels()
-        self.cache_folder.lineEdit().setPlaceholderText("空欄ならシームレスデータフォルダー内に保存")
+        self.cache_folder.lineEdit().setPlaceholderText("作成先または index.json のあるフォルダー")
         self.cache_folder.setFilePath(cache_location.selected_folder())
         self.cache_folder.fileChanged.connect(cache_location.set_selected_folder)
 

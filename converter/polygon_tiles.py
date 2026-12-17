@@ -26,18 +26,21 @@ class PolygonTiles:
         self.revision = flood_area.history_revision(master)
         if self.revision is None or not master.isValid() or not master.crs().isValid():
             raise ValueError(f"{self.hazard}のGeoPackageを開けません。")
-        _, source_path, _ = self.revision
-        source = Path(source_path)
-        # Keep using existing local land-use and sediment tiles when no override is set.
-        legacy = source.with_name(f"{source.stem}_tiles_v1")
-        self.directory = (
-            legacy if not selected_folder() and legacy.is_dir()
-            else tile_directory(source, layer_name, "v1")
-        )
         project = QgsProject.instance()
         web = QgsCoordinateReferenceSystem("EPSG:3857")
         self.to_web = QgsCoordinateTransform(master.crs(), web, project)
         self.to_source = QgsCoordinateTransform(web, master.crs(), project)
+
+    @property
+    def directory(self):
+        _, source_path, _ = self.revision
+        source = Path(source_path)
+        # Keep using existing local land-use and sediment tiles when no override is set.
+        legacy = source.with_name(f"{source.stem}_tiles_v1")
+        return (
+            legacy if not selected_folder() and legacy.is_dir()
+            else tile_directory(source, self.layer_name, "v1")
+        )
 
     def _new_layer(self):
         return QgsVectorLayer("Polygon?crs=EPSG:3857&index=yes", self.layer_name, "memory")
