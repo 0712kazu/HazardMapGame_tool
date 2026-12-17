@@ -46,23 +46,18 @@ field_landuse = "landuse"
 field_hazard_score = "hazard"
 field_hazard_rank = "rank"
 
-hazards_ui_names = [
-    "kozui",
-    "sediments",
-    "tsunami",
-    "slope",
-]
+field_custom = "custom"
 
-# 旧UIに残っている行を非表示にするための一覧。ゲーム用点数化では使用しない。
-inactive_hazards_ui_names = [
-    "tornado",
-    "jisuberi",
-    "saigai",
-    "surge",
-    "earthquake",
-    "refuge",
-    "custom",
-]
+GAME_HAZARDS = ("kozui", "sediments", "slope", "tsunami")
+ORDINARY_HAZARDS = (*GAME_HAZARDS, "earthquake")
+# Classification key -> (label, PDF page). Optional risks require explicit opt-in.
+OPTIONAL_HAZARDS = {
+    "surge": ("高潮単独", "hmg14"),
+    "jisuberi": ("地すべり", "hmg12"),
+    "saigai": ("災害危険区域", "hmg13"),
+    "custom": ("カスタム", "hmg15"),
+}
+hazards_ui_names = ORDINARY_HAZARDS
 MAP_MIN_VALUE = 0.001
 
 STANDARD_MAP_MAX_ZOOM = 17

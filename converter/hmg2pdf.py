@@ -582,6 +582,17 @@ def set_hmg11_tsunami(
     return miss_lyr
 
 
+def set_custom_hazard(basemap, labels):
+    name = "seamless_custom"
+    label_pt_mesh(labels, '"t_custom"', "red")
+    layers = QgsProject.instance().mapLayersByName(name)
+    if layers:
+        layers[0].setOpacity(0.6)
+    _display_only_layers(["mesh_score", "basemap_standard", "label_id", "label_score", name])
+    basemap.setOpacity(0.5)
+    return [] if layers else [name]
+
+
 def set_hmg12_landslip(
     gsi_std_lyr: QgsRasterLayer, label_mesh_score: QgsVectorLayer
 ) -> list:

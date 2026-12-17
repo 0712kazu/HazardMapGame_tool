@@ -189,7 +189,7 @@ _HAZARD_NAMES = {
     "tsunami": "津波", "tokyo_surge": "東京湾の高潮（津波の補完）",
     "surge": "高潮", "landuse": "土地利用", "landslip": "地すべり",
     "disaster": "災害危険区域", "quake": "地震", "tornado": "竜巻",
-    "refuge": "避難施設",
+    "refuge": "避難施設", "custom": "カスタム",
 }
 _BASEMAPS = {
     "basemap_hillshade": ("陰影図", "hillshademap"),

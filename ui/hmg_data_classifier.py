@@ -5,11 +5,13 @@ import sqlite3
 
 from qgis.PyQt.QtCore import QSignalBlocker, QTimer, QVariant
 from qgis.PyQt.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -82,12 +84,12 @@ class HMGDataClassifier:
         self.main.pushButton_open_hmg_map.clicked.connect(self._open_hmg_map)
 
         self._hzd_multiplier_value = None
-        self._hide_unused_hazard_controls()
+        self._add_ordinary_controls()
         self._add_game_score_controls()
 
         self.main.finished.connect(self._close_score_preview)
         self.main.mesh_score_layer_combobox.layerChanged.connect(self._schedule_preview_close)
-        for hazard in constants.hazards_ui_names:
+        for hazard in (*constants.ORDINARY_HAZARDS, *constants.OPTIONAL_HAZARDS):
             show_graph_button = getattr(self.main, f"classif_showgraph_{hazard}")
             show_graph_button.setText("点数プレビュー")
             show_graph_button.clicked.connect(partial(self._show_score_preview, hazard))
@@ -103,20 +105,87 @@ class HMGDataClassifier:
                 button.clicked.connect(partial(self._refresh_open_preview, hazard))
             getattr(self.main, f"radiobutton_tcg_{hazard}").setChecked(True)
 
-    def _hide_unused_hazard_controls(self):
-        """ゲームで使用しない旧分類項目を画面から隠す。"""
+        self.game_mode.toggled.connect(self._refresh_hazards)
+        self._refresh_hazards()
 
-        for widget in self.main.findChildren(QWidget):
-            object_name = widget.objectName()
-            if any(
-                object_name.endswith(f"_{hazard}")
-                for hazard in constants.inactive_hazards_ui_names
-            ):
-                widget.hide()
+    def _add_ordinary_controls(self):
+        layout = self.main.scrollAreaWidgetContents.layout()
+        self.more = QPushButton("▶ その他の災害", self.main)
+        self.more.setCheckable(True)
+        self.more.setAutoDefault(False)
+        options = QWidget(self.main)
+        row = QHBoxLayout(options)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.more)
+        self.optional_checks = {}
+        for key, (label, _) in constants.OPTIONAL_HAZARDS.items():
+            check = QCheckBox(label, options)
+            check.setObjectName(f"checkBox_process_{key}")
+            check.setToolTip("選択後に「リスク値を計算」を押してください。")
+            check.hide()
+            row.addWidget(check)
+            self.more.toggled.connect(check.setVisible)
+            check.toggled.connect(self._refresh_hazards)
+            self.optional_checks[key] = check
+        row.addStretch()
+        self.more.toggled.connect(self._update_optional_title)
+        layout.addWidget(options, 1, 0)
+        self.options = options
+        self.main.custom_hmg_fieldname.setText(constants.field_custom)
+        self.main.custom_hmg_fieldname.setReadOnly(True)
+        self.main.btn_custom_calc_sumsurf.setChecked(True)
+        self.extra_rows = {}
+        grid = self.main.gridLayout_classifwidget
+        labels = {"earthquake": "地震", **{k: v[0] for k, v in constants.OPTIONAL_HAZARDS.items()}}
+        for key, label in labels.items():
+            group = QButtonGroup(self.main)
+            controls = {
+                "label_classif_title": QLabel(label),
+                "radiobutton_tcg": QRadioButton("TCG方式"),
+                "radiobutton_stdev": QRadioButton("標準偏差"),
+                "label_classif_max": QLabel("最大ランク"),
+                "classif_nbmax": QSpinBox(),
+                "classif_showgraph": QPushButton("点数プレビュー"),
+            }
+            group.addButton(controls["radiobutton_tcg"])
+            group.addButton(controls["radiobutton_stdev"])
+            index = grid.rowCount()
+            for col, (prefix, widget) in enumerate(controls.items()):
+                name = f"{prefix}_{key}"
+                widget.setObjectName(name)
+                setattr(self.main, name, widget)
+                grid.addWidget(widget, index, col)
+            self.extra_rows[key] = list(controls.values())
 
-        self.main.label_classif_title_kozui.setText("洪水")
-        self.main.label_classif_title_sediments.setText("土砂災害")
-        self.main.label_classif_title_slope.setText("傾斜度（警戒区域外）")
+    def _update_optional_title(self):
+        arrow = "▼" if self.more.isChecked() else "▶"
+        count = sum(c.isChecked() for c in self.optional_checks.values())
+        self.more.setText(f"{arrow} その他の災害" + (f"（{count}件）" if count else ""))
+
+    def active_hazards(self):
+        if self.game_mode.isChecked():
+            return constants.GAME_HAZARDS
+        return (*constants.ORDINARY_HAZARDS,
+                *(key for key, check in self.optional_checks.items() if check.isChecked()))
+
+    def _refresh_hazards(self):
+        active = self.active_hazards()
+        self._update_optional_title()
+        self.options.setVisible(not self.game_mode.isChecked())
+        self.main.groupBox_score_custom.setVisible("custom" in active)
+        for key, widgets in self.extra_rows.items():
+            for widget in widgets:
+                widget.setVisible(key in active)
+        if self.preview_hazard and self.preview_hazard not in active:
+            self._close_score_preview()
+        selector = self.recalculation_target
+        previous = selector.currentData()
+        selector.clear()
+        selector.addItem("全災害（初回・一括）", "all")
+        for key in active:
+            label = getattr(self.main, f"label_classif_title_{key}").text()
+            selector.addItem(label.split("（")[0] + "のみ", key)
+        selector.setCurrentIndex(max(0, selector.findData(previous)))
 
     def _add_game_score_controls(self):
         """点数モードと再計算対象を実行ボタンの上に配置する。"""
@@ -135,14 +204,18 @@ class HMGDataClassifier:
         self.game_mode.toggled.connect(self._update_visible_total)
 
         ordinary = QWidget(self.main)
-        ordinary_layout = QHBoxLayout(ordinary)
+        ordinary_layout = QGridLayout(ordinary)
         ordinary_layout.setContentsMargins(0, 0, 0, 0)
-        ordinary_layout.addWidget(QLabel("合計する災害", ordinary))
+        ordinary_layout.addWidget(QLabel("合計する災害", ordinary), 0, 0)
         self.ordinary_hazard_checks = {}
-        for field, label, page in (
+        pages = (
             ("flood", "洪水", "hmg09"), ("sediment", "土砂災害", "hmg10"),
             ("slope", "傾斜度", "hmg06"), ("tsunami", "津波", "hmg11"),
-        ):
+            ("quake", "地震", "hmg07"),
+            *((getattr(constants, f"field_{key}"), label, page)
+              for key, (label, page) in constants.OPTIONAL_HAZARDS.items()),
+        )
+        for index, (field, label, page) in enumerate(pages):
             pdf_checkbox = getattr(self.main, f"checkBox_{page}")
             checkbox = QCheckBox(label, ordinary)
             checkbox.setObjectName(f"checkBox_total_{field}")
@@ -150,20 +223,14 @@ class HMGDataClassifier:
             checkbox.setChecked(pdf_checkbox.isChecked())
             checkbox.toggled.connect(pdf_checkbox.setChecked)
             pdf_checkbox.toggled.connect(checkbox.setChecked)
-            ordinary_layout.addWidget(checkbox)
+            ordinary_layout.addWidget(checkbox, index // 5, 1 + index % 5)
             self.ordinary_hazard_checks[page] = checkbox
-        ordinary_layout.addStretch()
+        ordinary_layout.setColumnStretch(6, 1)
         self.normal_mode.toggled.connect(ordinary.setVisible)
         score_layout.addWidget(ordinary, 5, 0)
 
         self.recalculation_target = QComboBox(self.main)
         self.recalculation_target.setObjectName("recalculation_target")
-        self.recalculation_target.addItem("全災害（初回・一括）", "all")
-        self.recalculation_target.addItem("洪水のみ", "kozui")
-        self.recalculation_target.addItem("土砂災害のみ", "sediments")
-        self.recalculation_target.addItem("傾斜度のみ", "slope")
-        self.recalculation_target.addItem("津波のみ", "tsunami")
-
         self.hzd_target_maximum = QSpinBox(self.main)
         self.hzd_target_maximum.setObjectName("hzd_target_maximum")
         self.hzd_target_maximum.setRange(1, 999)
@@ -205,7 +272,7 @@ class HMGDataClassifier:
         mode_layout.addWidget(QLabel("再計算対象", mode))
         mode_layout.addWidget(self.recalculation_target)
         mode_layout.addStretch()
-        score_layout.addWidget(mode, 4, 0)
+        score_layout.addWidget(mode, 0, 0)
         score_layout.addWidget(settings, 5, 0)
         self.main.pushButton_classify.setText("点数を計算／再計算")
 
@@ -504,7 +571,7 @@ class HMGDataClassifier:
             game_mode = self.game_mode.isChecked()
             layer_fields = set(mesh_score_layer.fields().names())
             hazards = (
-                list(constants.hazards_ui_names)
+                list(self.active_hazards())
                 if target == "all"
                 else [target]
             )
@@ -527,7 +594,7 @@ class HMGDataClassifier:
                     + ", ".join(missing_risk_fields)
                 )
             required_rank_fields = (
-                [f"t_{getattr(constants, f'field_{hazard}')}" for hazard in constants.hazards_ui_names]
+                [f"t_{getattr(constants, f'field_{hazard}')}" for hazard in constants.GAME_HAZARDS]
                 if game_mode else self.main.pdf_exporter.selected_rank_fields()
             )
             available_ranks = layer_fields | {f"t_{field}" for field in risk_fields}
@@ -604,7 +671,7 @@ class HMGDataClassifier:
         hazards=None,
     ) -> list:
         added = []
-        for hazard in constants.hazards_ui_names if hazards is None else hazards:
+        for hazard in self.active_hazards() if hazards is None else hazards:
             field = custom_field_name if hazard == "custom" else getattr(constants, f"field_{hazard}")
             if field not in mesh_score_layer.fields().names():
                 continue

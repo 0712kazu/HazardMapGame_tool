@@ -913,7 +913,7 @@
            </rect>
           </property>
       <layout class="QGridLayout" name="gridLayout_2">
-        <item row="2" column="0">
+        <item row="3" column="0">
           <layout class="QHBoxLayout" name="horizontalLayout">
           <item>
            <widget class="QPushButton" name="pushButton_processhmg">
@@ -940,7 +940,7 @@
             </item>
             </layout>
         </item>
-        <item row="0" column="0">
+        <item row="2" column="0">
         <widget class="QGroupBox" name="groupBox_score_custom">
          <property name="title">
           <string>追加災害</string>
@@ -1079,7 +1079,7 @@
          </layout>
          </widget>
         </item>
-        <item row="3" column="0">
+        <item row="4" column="0">
          <widget class="QGroupBox" name="groupBox_5">
           <property name="title"><string>分類設定</string></property>
           <layout class="QGridLayout" name="gridLayout_classifwidget">
@@ -1545,26 +1545,6 @@
            </property>
           </widget>
          </item>
-         <item row="11" column="2">
-          <widget class="QRadioButton" name="radioButton_hmg11_tsunami">
-           <property name="text">
-            <string>津波</string>
-           </property>
-           <attribute name="buttonGroup">
-            <string notr="true">buttonGroup_hmg11_option</string>
-           </attribute>
-          </widget>
-         </item>
-         <item row="11" column="3">
-          <widget class="QRadioButton" name="radioButton_hmg11_surge">
-           <property name="text">
-            <string>高潮 (東京都の場合)</string>
-           </property>
-           <attribute name="buttonGroup">
-            <string notr="true">buttonGroup_hmg11_option</string>
-           </attribute>
-          </widget>
-         </item>
          <item row="12" column="0">
           <widget class="QCheckBox" name="checkBox_hmg12">
            <property name="text">
@@ -1591,6 +1571,26 @@
            <property name="text">
             <string>HMG13_a48</string>
            </property>
+          </widget>
+         </item>
+         <item row="14" column="0">
+          <widget class="QCheckBox" name="checkBox_hmg14">
+           <property name="text"><string>高潮単独</string></property>
+          </widget>
+         </item>
+         <item row="14" column="1">
+          <widget class="QLabel" name="label_hmg14">
+           <property name="text"><string>HMG14_a49</string></property>
+          </widget>
+         </item>
+         <item row="15" column="0">
+          <widget class="QCheckBox" name="checkBox_hmg15">
+           <property name="text"><string>カスタム</string></property>
+          </widget>
+         </item>
+         <item row="15" column="1">
+          <widget class="QLabel" name="label_hmg15">
+           <property name="text"><string>HMG15_custom</string></property>
           </widget>
          </item>
         </layout>

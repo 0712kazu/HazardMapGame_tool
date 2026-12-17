@@ -37,6 +37,7 @@ from converter.hmg2pdf import (
     set_hmg11_tsunami,
     set_hmg12_landslip,
     set_hmg13_disaster,
+    set_custom_hazard,
     calculate_hazard_rank,
 )
 from hmg_utils import (
@@ -59,17 +60,17 @@ from scoring.qgis_layer import GAME_SCORES_STALE, calculate_hazard_total, ordina
 
 _DEFAULT_PDF_PAGES = (
     "hmg01", "hmg02", "hmg02b", "hmg03", "hmg04",
-    "hmg05", "hmg06", "hmg09", "hmg10", "hmg11",
+    "hmg05", "hmg06", "hmg07", "hmg09", "hmg10", "hmg11",
 )
 
 _HAZARD_PAGE_FIELDS = {
     "hmg06": constants.field_slope,
     "hmg07": constants.field_earthquake,
-    "hmg08": constants.field_tornado,
     "hmg09": constants.field_kozui,
     "hmg10": constants.field_sediments,
-    "hmg12": constants.field_jisuberi,
-    "hmg13": constants.field_saigai,
+    "hmg11": constants.field_tsunami,
+    **{page: getattr(constants, f"field_{key}")
+       for key, (_, page) in constants.OPTIONAL_HAZARDS.items()},
 }
 
 
@@ -99,28 +100,19 @@ class PDFExporter:
         self.main.checkBox_hmg08.hide()
         self.main.label_hmg08.hide()
 
-        # 地震は将来拡張用としてコードを残すが、現在の画面・出力対象にはしない
-        self.main.checkBox_hmg07.setChecked(False)
-        self.main.checkBox_hmg07.hide()
-        self.main.label_hmg07.hide()
-
-        for suffix in ("hmg12", "hmg13"):
-            getattr(self.main, f"checkBox_{suffix}").setChecked(False)
-            getattr(self.main, f"checkBox_{suffix}").hide()
-            getattr(self.main, f"label_{suffix}").hide()
-
-        self.main.radioButton_hmg11_tsunami.setChecked(True)
-        self.main.radioButton_hmg11_tsunami.hide()
-        self.main.radioButton_hmg11_surge.hide()
         self.hazard_page_labels = {}
         self.hazard_page_preferences = {}
-        for page in (*_HAZARD_PAGE_FIELDS, "hmg11"):
+        for page in _HAZARD_PAGE_FIELDS:
             checkbox = getattr(self.main, f"checkBox_{page}")
             self.hazard_page_labels[page] = checkbox.text()
-            self.hazard_page_preferences[page] = checkbox.isChecked()
+            self.hazard_page_preferences[page] = True
             checkbox.toggled.connect(
                 lambda checked, page=page: self._remember_hazard_selection(page, checked)
             )
+        classifier = self.main.hmg_data_classifier
+        classifier.game_mode.toggled.connect(self._refresh_pages)
+        for key, check in classifier.optional_checks.items():
+            check.toggled.connect(lambda enabled, key=key: self._optional_changed(key, enabled))
         layer_picker.layerChanged.connect(self._on_output_layer_changed)
         self._on_output_layer_changed(self._selected_output_layer())
 
@@ -136,38 +128,35 @@ class PDFExporter:
         if checkbox.isEnabled():
             self.hazard_page_preferences[page] = checked
 
+    def _optional_changed(self, key, enabled):
+        page = constants.OPTIONAL_HAZARDS[key][1]
+        self.hazard_page_preferences[page] = enabled
+        self._refresh_pages()
+
+    def _refresh_pages(self):
+        self._on_output_layer_changed(self._selected_output_layer())
+
     def _on_output_layer_changed(self, layer):
         fields = set(layer.fields().names()) if layer is not None else set()
-        tsunami = constants.field_tsunami
-        use_legacy_surge = (
-            f"t_{constants.field_surge}" in fields
-            and tsunami not in fields
-            and f"t_{tsunami}" not in fields
-        )
-        self.main.radioButton_hmg11_surge.setChecked(use_legacy_surge)
-        self.main.radioButton_hmg11_tsunami.setChecked(not use_legacy_surge)
         self._update_hazard_pages(fields)
 
     def _update_hazard_pages(self, fields):
-        legacy_surge = self.main.radioButton_hmg11_surge.isChecked()
-        coastal_field = constants.field_surge if legacy_surge else constants.field_tsunami
-        linked_checks = self.main.hmg_data_classifier.ordinary_hazard_checks
-        for page, field in (*_HAZARD_PAGE_FIELDS.items(), ("hmg11", coastal_field)):
-            linked_check = linked_checks.get(page)
-            # Active hazards can be selected before their first point calculation.
-            available = f"t_{field}" in fields or (
-                linked_check is not None and not (page == "hmg11" and legacy_surge)
-                and field in fields
-            )
+        classifier = self.main.hmg_data_classifier
+        active = {getattr(constants, f"field_{key}") for key in classifier.active_hazards()}
+        for page, field in _HAZARD_PAGE_FIELDS.items():
+            visible = field in active
+            available = visible and (field in fields or f"t_{field}" in fields)
             checkbox = getattr(self.main, f"checkBox_{page}")
+            checkbox.setVisible(visible)
+            getattr(self.main, f"label_{page}").setVisible(visible)
             label = self.hazard_page_labels[page]
-            if page == "hmg11" and legacy_surge:
-                label = "高潮"
             text = label if available else f"{label}（データなし）"
             checkbox.setText(text)
             checkbox.setEnabled(available)
             checkbox.setChecked(available and self.hazard_page_preferences[page])
+            linked_check = classifier.ordinary_hazard_checks.get(page)
             if linked_check is not None:
+                linked_check.setVisible(visible)
                 linked_check.setText(text)
                 linked_check.setEnabled(available)
 
@@ -506,22 +495,17 @@ class PDFExporter:
                 f"{file_prefix}_HMG10_a33.pdf", constants.field_sediments
             )
 
-        # HMG11_a40 : tsunami OR surge symbol & score, gsi_standard 50%
-        if self.main.checkBox_hmg11.isChecked():
-            if self.main.radioButton_hmg11_tsunami.isChecked():
-                hmg11_field = constants.field_tsunami
-            elif self.main.radioButton_hmg11_surge.isChecked():
-                hmg11_field = constants.field_surge
-            else:
-                error_message = "HMG11_a31の対象カラムが指定していません。\n"
-                error_message += "津波を指定します。"
-                QMessageBox.information(None, "エラー", error_message)
+        for page, field, filename in (
+            ("hmg11", constants.field_tsunami, "HMG11_a40"),
+            ("hmg14", constants.field_surge, "HMG14_a49"),
+        ):
+            if getattr(self.main, f"checkBox_{page}").isChecked():
+                missing_layers.extend(set_hmg11_tsunami(gsi_std_lyr, label_mesh_score, field))
+                export_page(f"{file_prefix}_{filename}.pdf", field)
 
-            miss_lyrs = set_hmg11_tsunami(
-                gsi_std_lyr, label_mesh_score, hmg11_field
-            )
-            missing_layers.extend(miss_lyrs)
-            export_page(f"{file_prefix}_HMG11_a40.pdf", hmg11_field)
+        if self.main.checkBox_hmg15.isChecked():
+            missing_layers.extend(set_custom_hazard(gsi_std_lyr, label_mesh_score))
+            export_page(f"{file_prefix}_HMG15_custom.pdf", constants.field_custom)
 
         # HMG12_a46 (OPTION): landslip symbol & score, gsi_standard 50%
         if self.main.checkBox_hmg12.isChecked():
@@ -667,23 +651,15 @@ class PDFExporter:
             f"t_{field}" for name, field in _HAZARD_PAGE_FIELDS.items()
             if getattr(self.main, f"checkBox_{name}").isChecked()
         ]
-        if self.main.checkBox_hmg11.isChecked():
-            if self.main.radioButton_hmg11_tsunami.isChecked():
-                fields.append(f"t_{constants.field_tsunami}")
-            elif self.main.radioButton_hmg11_surge.isChecked():
-                fields.append(f"t_{constants.field_surge}")
         return fields
 
     def restore_rank_selection(self, rank_fields):
+        classifier = self.main.hmg_data_classifier
+        for key, check in classifier.optional_checks.items():
+            check.setChecked(f"t_{getattr(constants, f'field_{key}')}" in rank_fields)
         for name, field in _HAZARD_PAGE_FIELDS.items():
             self.hazard_page_preferences[name] = f"t_{field}" in rank_fields
-        tsunami = f"t_{constants.field_tsunami}" in rank_fields
-        surge = f"t_{constants.field_surge}" in rank_fields
-        self.hazard_page_preferences["hmg11"] = tsunami or surge
-        self.main.radioButton_hmg11_surge.setChecked(surge)
-        self.main.radioButton_hmg11_tsunami.setChecked(not surge)
-        layer = self._selected_output_layer()
-        self._update_hazard_pages(set(layer.fields().names()) if layer is not None else set())
+        self._refresh_pages()
 
     def _check_hazard_fields(self, mesh_lyr: QgsVectorLayer) -> list:
         """Return hazard score fields which are missing"""
