@@ -24,14 +24,31 @@
      </property>
     </widget>
    </item>
-   <item row="1" column="0">
+   <item row="0" column="1">
     <widget class="QgsFileWidget" name="FileWidgetSeamlessDir">
      <property name="storageMode">
       <enum>QgsFileWidget::GetDirectory</enum>
      </property>
     </widget>
    </item>
-   <item row="2" column="0">
+   <item row="1" column="0">
+    <widget class="QLabel" name="label_cache_folder">
+     <property name="text">
+      <string>キャッシュ保存先</string>
+     </property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QgsFileWidget" name="cache_folder">
+     <property name="toolTip">
+      <string>洪水・津波・高潮・土砂災害・土地利用の区画を保存します。保存先を変更しても既存のキャッシュは移動しません。</string>
+     </property>
+     <property name="storageMode">
+      <enum>QgsFileWidget::GetDirectory</enum>
+     </property>
+    </widget>
+   </item>
+   <item row="2" column="0" colspan="2">
     <widget class="QTabWidget" name="tabWidget">
      <property name="sizePolicy">
       <sizepolicy hsizetype="Expanding" vsizetype="Fixed">

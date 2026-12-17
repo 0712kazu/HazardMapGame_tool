@@ -3,6 +3,7 @@ import os
 from qgis.PyQt import uic
 from qgis.PyQt.QtWidgets import QDialog, QGroupBox, QLabel
 
+from converter import cache_location
 from .game_detail_tab import GameDetailTab
 from .hmg_data_generator import HMGDataGenerator
 from .preprocessor import Preprocessor
@@ -18,6 +19,9 @@ class MainWindow(QDialog):
         )
 
         self._set_workflow_labels()
+        self.cache_folder.lineEdit().setPlaceholderText("空欄ならシームレスデータフォルダー内に保存")
+        self.cache_folder.setFilePath(cache_location.selected_folder())
+        self.cache_folder.fileChanged.connect(cache_location.set_selected_folder)
 
         self.preprocessor = Preprocessor(self)
         self.hmg_data_generator = HMGDataGenerator(self)

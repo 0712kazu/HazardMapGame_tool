@@ -1,5 +1,4 @@
 from functools import partial
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,7 +7,6 @@ from qgis.PyQt.QtCore import QMetaType
 from qgis.PyQt.QtWidgets import QProgressBar, QMessageBox
 from qgis.core import (
     NULL,
-    QgsApplication,
     QgsFeature,
     QgsField,
     QgsGeometry,
@@ -18,6 +16,7 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsProcessingFeatureSourceDefinition,
     QgsProcessingFeedback,
+    QgsProviderRegistry,
     QgsProject,
     QgsVectorLayer,
     QgsWkbTypes,
@@ -28,6 +27,7 @@ from qgis.core import QgsProcessingFeatureSourceDefinition as qpfsd
 
 import constants
 from converter import flood_area
+from converter.cache_location import tile_directory
 from converter.inundation_updates import inundation_updates, tokyo_bay_extent
 from converter.sediment_tiles import SedimentTiles
 from converter.inundation_categories import (
@@ -611,9 +611,8 @@ def _build_area_tile(history, extent, standardize, feedback):
 
 
 def _area_cache_directory(history, field, variant=""):
-    source_key = sha256((history.source() + variant).encode()).hexdigest()
-    profile = Path(QgsApplication.qgisSettingsDirPath())
-    return profile / "hmg" / f"{field}_area" / source_key
+    source = QgsProviderRegistry.instance().decodeUri(history.providerType(), history.source())["path"]
+    return tile_directory(source, field, history.source() + variant)
 
 
 def prepare_imported_inundation_tiles(path, field, progress):
@@ -723,14 +722,14 @@ def _area_weighted_hazard(
         extent.combineExtentWith(mesh_lyr.extent())
         revision = flood_area.history_revision(history)
         feedback = QgsProcessingFeedback()
-        cache_dir = _area_cache_directory(history, field, cache_variant)
+        cache_dir = _area_cache_directory(history, field, cache_variant) if revision else None
         tiles = list(flood_area.tiles_for_extent(extent))
         progress_bar.setRange(0, len(tiles))
         tile_cells, tile_depths = [], []
 
         for completed, ((col, row), tile_extent) in enumerate(tiles, start=1):
             cells, depths = _prepare_area_tile(
-                history, cache_dir / f"{col}_{row}", tile_extent, revision, standardize, feedback,
+                history, cache_dir / f"{col}_{row}" if cache_dir else None, tile_extent, revision, standardize, feedback,
             )
             tile_cells.append((tile_extent, cells))
             tile_depths.append(depths)

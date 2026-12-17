@@ -14,6 +14,7 @@ from qgis.core import (
 )
 
 from converter import flood_area
+from converter.cache_location import selected_folder, tile_directory
 
 
 class PolygonTiles:
@@ -27,7 +28,12 @@ class PolygonTiles:
             raise ValueError(f"{self.hazard}のGeoPackageを開けません。")
         _, source_path, _ = self.revision
         source = Path(source_path)
-        self.directory = source.with_name(f"{source.stem}_tiles_v1")
+        # Keep using existing local land-use and sediment tiles when no override is set.
+        legacy = source.with_name(f"{source.stem}_tiles_v1")
+        self.directory = (
+            legacy if not selected_folder() and legacy.is_dir()
+            else tile_directory(source, layer_name, "v1")
+        )
         project = QgsProject.instance()
         web = QgsCoordinateReferenceSystem("EPSG:3857")
         self.to_web = QgsCoordinateTransform(master.crs(), web, project)

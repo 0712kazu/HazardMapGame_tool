@@ -18,6 +18,7 @@ from hmg_utils import (
     add_to_map, configure_hmg_layer_tree, ensure_hmg_basemaps,
     hmg_hazard_view, is_hmg_layer, remove_layer, style_hmg_score_layer,
 )
+from converter.cache_location import check_cache_folder
 from converter.landuse import LanduseTiles, landuse_master_path
 from converter.seamless2hmg import (
     seamless2hmg_kosui,
@@ -486,6 +487,9 @@ class HMGDataGenerator:
         # set map to webmercator
         set_map_canvas_to_webmercator()
         try:
+            directory = self.main.FileWidgetSeamlessDir.filePath()
+            if directory and (Path(directory) / constants.SEAMLESS_FILE_LANDUSE_2021).is_file():
+                check_cache_folder(directory)
             if self.main.radioButton_city.isChecked():
                 # 市区町村からメッシュを作成する
 
@@ -610,6 +614,12 @@ class HMGDataGenerator:
         hmg_processed = []
 
         try:
+            directory = Path(self.main.FileWidgetSeamlessDir.filePath())
+            if any((directory / name).is_file() for name in (
+                constants.SEAMLESS_FILE_FLOOD, constants.SEAMLESS_FILE_TSUNAMI,
+                constants.SEAMLESS_FILE_SURGE, constants.SEAMLESS_FILE_SEDIMENTS,
+            )):
+                check_cache_folder(directory)
             project = QgsProject.instance()
             waku_lyr = project.mapLayersByName("waku")[0]
             mesh_lyr = project.mapLayersByName("mesh")[0]

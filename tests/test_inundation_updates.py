@@ -156,11 +156,14 @@ def test_surge_prepares_only_tokyo_tiles_and_reuses_unchanged_cache(qgis_app, tm
     ])
     field = constants.field_tokyo_surge
     prepare = seamless2hmg.prepare_imported_inundation_tiles
-    with patch.object(seamless2hmg.QgsApplication, "qgisSettingsDirPath", return_value=str(tmp_path)):
+    cache_root = tmp_path / "外部 SSD"
+    cache_root.mkdir()
+    with patch("converter.cache_location.selected_folder", return_value=str(cache_root)):
         assert import_surge_files(source, master).imported == 1
         assert prepare(master, field, lambda *_: None) == (2, [])
         history = seamless2hmg._tokyo_surge_layer(QgsVectorLayer(str(master), field, "ogr"))
         cache = seamless2hmg._area_cache_directory(history, field, seamless2hmg._TOKYO_BAY_CACHE_VARIANT)
+        assert cache_root in cache.parents
         untouched = cache / "778_211"
         path = _cache_file(untouched)
         state = path.stat().st_mtime_ns, path.read_bytes()

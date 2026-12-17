@@ -35,6 +35,7 @@ from constants import (
     field_tsunami,
     field_tokyo_surge,
 )
+from converter.cache_location import check_cache_folder
 from converter.flood_import import import_flood_files
 from converter.landuse import LanduseTiles, import_landuse_2021
 from converter.seamless_import import import_vectors
@@ -146,6 +147,17 @@ class Preprocessor:
         if not directory:
             QMessageBox.information(self.main, "エラー", "シームレスフォルダーを指定してください。")
             return
+
+        if any(widget.filePath() for widget in (
+            self.main.QgsFileWidget_kozui, self.main.QgsFileWidget_tsunami,
+            self.main.QgsFileWidget_surge, self.main.QgsFileWidget_sediments,
+            self.main.QgsFileWidget_tochiriyou,
+        )):
+            try:
+                check_cache_folder(directory)
+            except ValueError as error:
+                QMessageBox.warning(self.main, "キャッシュ保存先", str(error))
+                return
 
         self.seamless_processed = []
         self.import_errors = []
