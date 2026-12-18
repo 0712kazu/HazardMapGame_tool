@@ -11,7 +11,7 @@ from typing import Optional
 from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
-from converter.job_progress import report
+from converter.job_progress import log_event, report
 from converter.import_history import already_imported, record_import
 from converter.inundation_categories import (
     STORM_SURGE_DEPTHS, flood_depth_fields, tsunami_category_depths, validate_categories,
@@ -47,6 +47,10 @@ class ImportResult:
     skipped: int = 0
     errors: list = field(default_factory=list)
     cancelled: bool = False
+
+    def add_error(self, message):
+        self.errors.append(message)
+        log_event(f"取り込みエラー　{message}")
 
 
 def _metadata(path, archive):
@@ -242,7 +246,7 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
             try:
                 extract_sjis_zip(str(archive), str(extracted))
             except Exception as error:
-                result.errors.append(f"{archive.name}: {error}")
+                result.add_error(f"{archive.name}: {error}")
                 continue
             folders.append((extracted, archive.name))
         if archives:
@@ -255,6 +259,7 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                 try:
                     digest = _payload_digest(path)
                     if digest in pending_digests or already_imported(destination, digest):
+                        log_event(f"重複スキップ　{filename}")
                         result.skipped += 1
                         continue
                     with _open_vector(path) as source:
@@ -275,11 +280,11 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                         candidates.append(ImportSource(path, filename, digest, provider, region, year, crs))
                         pending_digests.add(digest)
                 except Exception as error:
-                    result.errors.append(f"{filename}: {error}")
+                    result.add_error(f"{filename}: {error}")
             if paths:
                 report("入力を確認", len(paths), len(paths))
         if not candidates and not (result.skipped or result.errors):
-            result.errors.append(f"{hazard}の対象データが見つかりません。")
+            result.add_error(f"{hazard}の対象データが見つかりません。")
         if candidates and review is not None and not review(hazard, candidates):
             result.cancelled = True
             return result
@@ -297,10 +302,12 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                         destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify,
                     )
                 if imported:
+                    log_event(f"取り込み確定　{item.filename}")
                     result.imported += 1
                 else:
+                    log_event(f"重複スキップ　{item.filename}")
                     result.skipped += 1
             except Exception as error:
-                result.errors.append(f"{item.filename}: {error}")
+                result.add_error(f"{item.filename}: {error}")
             report("ファイルを取り込み", index + 1, len(candidates), item.filename)
     return result

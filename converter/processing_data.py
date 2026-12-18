@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from shutil import copyfile
 import sqlite3
-from tempfile import TemporaryDirectory
+from time import monotonic
 
 from qgis.core import (
     QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature, QgsFeatureRequest,
@@ -17,7 +17,8 @@ from qgis.PyQt.QtCore import QLockFile, QMetaType
 
 import constants as c
 from converter import flood_area
-from converter.job_progress import report
+from converter.job_progress import log_event, report
+from converter.publication import Publication, checkpoint, reusable
 from converter.inundation_updates import tokyo_bay_extent
 from converter.landuse import LanduseTiles, landuse_category_field, landuse_master_path
 from converter.sediment_tiles import SedimentTiles
@@ -188,7 +189,7 @@ def _copy(source, target):
                 "ファイルをコピー", total - left, total, source.name))
 
 
-def _prepare(key, path, root, stage, old, progress):
+def _prepare(key, path, root, stage, old, progress, changed):
     stamp = _stamp(path)
     previous = old.get("files", {})
     manifest = {"source": stamp, "files": {}}
@@ -199,7 +200,9 @@ def _prepare(key, path, root, stage, old, progress):
             return old
         target = _file(stage, key, "")
         report("ファイルをコピー", 0, 1, path.name)
+        target.unlink(missing_ok=True)
         _copy(path, target)
+        changed.append("")
         report("ファイルをコピー", 1, 1, path.name)
         progress(1, 1)
         manifest["files"][""] = {"size": target.stat().st_size}
@@ -211,9 +214,12 @@ def _prepare(key, path, root, stage, old, progress):
         builder = polygons(source) if polygons else None
         to_source = _transform(_web(), source.crs())
         keys = _tiles(source, progress)
-        (stage / key).mkdir()
+        (stage / key).mkdir(exist_ok=True)
         for i, (x, y) in enumerate(keys):
             tile = f"{x}_{y}"
+            started = monotonic()
+            tag = f"{SOURCES[key][0]} [{i + 1}/{len(keys)}] {tile}"
+            log_event(f"{tag} 開始")
             report("区画を作成・更新", i, len(keys), tile)
             progress(i, len(keys))
             extent = flood_area.tile_extent(x, y)
@@ -222,6 +228,7 @@ def _prepare(key, path, root, stage, old, progress):
             # Compare the complete source features, including ID, even for a border tile.
             features = list(source.getFeatures(request))
             if not features:
+                log_event(f"{tag} 対象なし {monotonic() - started:.2f}秒")
                 continue
             digest = sha256(repr((source.crs().toWkt(), source.fields().names())).encode())
             for j, f in enumerate(sorted(features, key=lambda f: f.id())):
@@ -235,11 +242,20 @@ def _prepare(key, path, root, stage, old, progress):
             if (record.get("signature") == signature and existing.is_file()
                     and existing.stat().st_size == record["size"]):
                 manifest["files"][tile] = record
+                log_event(f"{tag} 確定済みを再利用 {monotonic() - started:.2f}秒")
                 continue
             target = _file(stage, key, tile)
+            changed.append(tile)
+            if reusable(target, signature):
+                manifest["files"][tile] = {"signature": signature, "size": target.stat().st_size}
+                log_event(f"{tag} 一時保存済みを再利用 {monotonic() - started:.2f}秒")
+                continue
+            log_event(f"{tag} 作成中 {len(features):,}件")
             layers = _build(key, source, extent, features, builder)
             flood_area.save_cache(target, *layers, hazard=SOURCES[key][0])
+            checkpoint(target, signature)
             manifest["files"][tile] = {"signature": signature, "size": target.stat().st_size}
+            log_event(f"{tag} 一時保存完了 {monotonic() - started:.2f}秒　残り{len(keys) - i - 1}区画")
         report("区画を作成・更新", len(keys), len(keys))
         progress(len(keys), len(keys))
     if stamp != _stamp(path):
@@ -258,6 +274,12 @@ def publish(master, destination, keys, progress=lambda label, done, total: None)
     if not lock.tryLock(0):
         raise ValueError("処理用データの更新中、または保存先に書き込めません。")
     try:
+        # A pending transaction must be resolved before any other index edit.
+        for key in SOURCES:
+            pending = Publication(root, key, _file, VERSION)
+            if pending.journal.exists():
+                pending.open()
+                pending.recover()
         index = _index(root, create=True)
         counts = {}
         for key in keys:
@@ -267,52 +289,28 @@ def publish(master, destination, keys, progress=lambda label, done, total: None)
                 raise ValueError(f"{label} のマスターがありません。")
             if (root / key).is_symlink():
                 raise ValueError(f"保存先を確認してください: {root / key}")
+            log_event(f"{label} マスター　{paths[key]}")
             progress(label, 0, 0)
-            with TemporaryDirectory(dir=root, prefix="work-") as tmp:
-                stage = Path(tmp)
-                record = _prepare(key, paths[key], root, stage, old, partial(progress, label))
-                report("保存内容を確認")
-                changed = []
-                for tile in record["files"]:
-                    new = _file(stage, key, tile)
-                    if not new.is_file():
-                        continue
-                    target = _file(root, key, tile)
-                    if target.exists() and tile not in old.get("files", {}):
-                        raise ValueError(f"管理外の同名ファイルがあります: {target}")
-                    target.parent.mkdir(exist_ok=True)
-                    changed.append((new, target))
-                if not changed and record == old:
-                    counts[label] = 0
-                    continue
+            work = Publication(root, key, _file, VERSION)
+            work.open()
+            changed = []
+            record = _prepare(key, paths[key], root, work.stage, old, partial(progress, label), changed)
+            report("保存内容を確認")
+            previous = old.get("files", {})
+            for tile in changed:
+                target = _file(root, key, tile)
+                if target.exists() and tile not in previous:
+                    raise ValueError(f"管理外の同名ファイルがあります: {target}")
+                target.parent.mkdir(exist_ok=True)
+            if changed or record != old:
                 index["layers"][key] = record
-                info = stage / "index.json"
-                info.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
-                # Keep the old files until the catalogue has been committed.
-                replacements = []
-                try:
-                    # Retire obsolete tiles only if the previous catalogue owned them.
-                    for tile in old.get("files", {}).keys() - record["files"].keys():
-                        target = _file(root, key, tile)
-                        if target.exists():
-                            backup = stage / (target.name + ".old")
-                            target.replace(backup)
-                            replacements.append((target, backup))
-                    for new, target in changed:
-                        backup = stage / (target.name + ".old")
-                        if target.exists():
-                            target.replace(backup)
-                        replacements.append((target, backup))
-                        new.replace(target)
-                    info.replace(root / "index.json")
-                except Exception:
-                    for target, backup in reversed(replacements):
-                        if backup.exists():
-                            backup.replace(target)
-                        else:
-                            target.unlink(missing_ok=True)
-                    raise
-                counts[label] = len(changed)
+                log_event(f"{label} 確定開始　作成・更新 {len(changed)}ファイル")
+                work.commit(index, changed, previous.keys() - record["files"].keys())
+                log_event(f"{label} 確定完了　作成・更新 {len(changed)}ファイル")
+            else:
+                log_event(f"{label} 変更なし")
+            counts[label] = len(changed)
+            work.cleanup()
         return counts
     finally:
         lock.unlock()
@@ -323,6 +321,8 @@ class ProcessingData:
 
     def __init__(self, directory):
         self.root = folder(directory)
+        if any((self.root / ("work-" + key) / "commit.json").exists() for key in SOURCES):
+            raise ValueError("保存確定が未完了です。作成した端末で「処理用データを作成・更新」を再実行してください。")
         if (self.root / ".hmg.lock").exists():
             raise ValueError("処理用データを更新中です。完了後に再試行してください。")
         self.layers = _index(self.root)["layers"]
@@ -391,7 +391,12 @@ def status(master, destination):
     states = {}
     for key, source in sources(master).items():
         old = index.get(key)
-        if not old:
+        stage = root / ("work-" + key)
+        if (stage / "commit.json").exists():
+            states[key] = "復旧して再開"
+        elif (stage / "owner.json").exists():
+            states[key] = "再開可能"
+        elif not old:
             states[key] = "未作成"
         elif old["source"] != _stamp(source):
             states[key] = "更新候補"

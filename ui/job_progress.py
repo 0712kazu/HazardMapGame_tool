@@ -1,9 +1,12 @@
 """Shared progress and local run reports for the two manual data operations."""
+from configparser import ConfigParser, Error as ConfigError
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+import platform
 from time import monotonic
 
+from qgis.core import Qgis
 from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
@@ -86,7 +89,10 @@ class JobProgress(QDialog):
         self.start = monotonic()
         self.results = []
         self.errors = []
-        self.steps = []
+        prefix = "data" if publish else "master"
+        self.log_path = self.root / "logs" / f"{prefix}_{self.started:%Y%m%d_%H%M%S_%f}.txt"
+        self.stream = None
+        self.last_log = self.start
         self.cancelled = False
         self.current = ""
         self.last_update = 0
@@ -112,6 +118,41 @@ class JobProgress(QDialog):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
 
+    def log(self, message):
+        if self.stream is None:
+            return
+        try:
+            self.stream.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}　{message}\n")
+            self.stream.flush()
+            self.last_log = monotonic()
+        except (OSError, UnicodeError) as error:
+            self.errors.append(f"ログの追記に失敗しました。{error}")
+            self.close_log()
+
+    def close_log(self):
+        stream, self.stream = self.stream, None
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError as error:
+                self.errors.append(f"ログの保存に失敗しました。{error}")
+
+    def start_log(self):
+        try:
+            self.log_path.parent.mkdir(exist_ok=True)
+            self.stream = self.log_path.open("x", encoding="utf-8", errors="backslashreplace")
+        except OSError as error:
+            self.errors.append(f"ログを保存できませんでした。{error}")
+            return
+        self.log(f"{self.title} 開始　{self.root}")
+        metadata = ConfigParser(interpolation=None, strict=False)
+        try:
+            metadata.read(Path(__file__).resolve().parents[1] / "metadata.txt", encoding="utf-8")
+        except (ConfigError, UnicodeError):
+            metadata.clear()
+        version = metadata.get("general", "version", fallback="不明")
+        self.log(f"{platform.system()} {platform.release()}　QGIS {Qgis.QGIS_VERSION}　HMG {version}")
+
     def reject(self):
         if self.publish:
             self.cancelled = True
@@ -132,8 +173,6 @@ class JobProgress(QDialog):
             return
         self.last_update = now
         if phase:
-            if self.phase != phase:
-                self.steps.append(f"{duration(now - self.start)}　{self.current}　{phase}")
             self.phase = phase
             self.detail.setText(detail)
             self.detail.setVisible(bool(detail))
@@ -146,6 +185,9 @@ class JobProgress(QDialog):
                 if phase != "マスターへ書き込み":
                     count += f"（{done:,} / {total:,}）"
             self.label.setText(f"{self.current}　{phase}{count}")
+        completed = total > 0 and done == total and phase != "マスターへ書き込み"
+        if changed or completed or now - self.last_log >= 30:
+            self.log(f"{self.label.text()}　{self.detail.text()}")
         self.tick()
         QApplication.processEvents()
         if self.cancelled and self.publish:
@@ -156,8 +198,9 @@ class JobProgress(QDialog):
         self.show()
         self.timer.start(1000)
         try:
+            self.start_log()
             self.before = data_size(self.root, self.publish)
-            with job_progress.observe(self.update_progress):
+            with job_progress.observe(self.update_progress, self.log):
                 yield self
         except InterruptedError as error:
             if not self.cancelled:
@@ -167,7 +210,10 @@ class JobProgress(QDialog):
         finally:
             self.timer.stop()
             self.hide()
-        self.finish()
+        try:
+            self.finish()
+        finally:
+            self.close_log()
 
     def finish(self):
         seconds = monotonic() - self.start
@@ -183,22 +229,20 @@ class JobProgress(QDialog):
         lines.extend(self.results)
         if self.cancelled:
             lines.append("確定済みのデータは保存されています。")
+            if self.publish:
+                lines.append("同じ保存先で再実行すると、確認済みの区画を再利用します。")
         status = "中止" if self.cancelled else "エラーあり" if self.errors else "完了"
         title = f"{self.title}（{status}）"
-        prefix = "data" if self.publish else "master"
-        path = self.root / "logs" / f"{prefix}_{self.started:%Y%m%d_%H%M%S_%f}.txt"
-        try:
-            path.parent.mkdir(exist_ok=True)
-            with path.open("x", encoding="utf-8") as stream:
-                stream.write("\n".join([
-                    title, self.started.isoformat(timespec="seconds"), str(self.root),
-                    *lines, "", "経過時間と工程", *self.steps,
-                    f"終了時の工程　{self.label.text()}　{self.detail.text()}",
-                    "", "エラー", *(self.errors or ["なし"]), "",
-                ]))
-            lines.append(f"\nログ　{path}")
-        except OSError as error:
-            self.errors.append(f"ログを保存できませんでした。{error}")
+        self.log("\n".join([
+            title, *lines, f"終了時の工程　{self.label.text()}　{self.detail.text()}",
+            "", "エラー", *(self.errors or ["なし"]),
+        ]))
+        self.log("処理終了")
+        if self.stream is not None:
+            lines.append(f"\nログ　{self.log_path}")
+        self.close_log()
+        if self.errors and not self.cancelled:
+            title = f"{self.title}（エラーあり）"
         dialog = JobResult(self.parent(), title, "\n".join(lines), "\n".join(self.errors))
         dialog.exec()
         dialog.deleteLater()

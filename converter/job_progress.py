@@ -5,14 +5,23 @@ from contextvars import ContextVar
 
 
 _observer = ContextVar("hmg_job_progress", default=None)
+_log = ContextVar("hmg_job_log", default=None)
+
+
+def log_event(message):
+    callback = _log.get()
+    if callback is not None:
+        callback(message)
 
 
 @contextmanager
-def observe(callback):
+def observe(callback, log=None):
     token = _observer.set(callback)
+    log_token = _log.set(log)
     try:
         yield
     finally:
+        _log.reset(log_token)
         _observer.reset(token)
 
 

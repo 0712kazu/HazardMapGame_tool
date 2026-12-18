@@ -189,10 +189,11 @@ class Preprocessor:
             try:
                 for index, (hazard, path, preprocess) in enumerate(selected, 1):
                     job.begin(hazard, index, len(selected))
-                    job.steps.append(f"入力　{path}")
+                    job.log(f"入力　{path}")
                     try:
                         preprocess(path, directory)
                     except Exception as error:
+                        job.log(f"{hazard} 取り込みエラー　{error}")
                         self.import_errors.append(f"{hazard} · {error}")
             finally:
                 self.import_dialog = None
@@ -221,7 +222,7 @@ class Preprocessor:
             dialog.setWindowTitle("処理用データを作成・更新")
             layout = QVBoxLayout(dialog)
             layout.addWidget(QLabel(f"保存先　{destination}"))
-            layout.addWidget(QLabel("対象を選択してください。変更のない区画は再利用します。"))
+            layout.addWidget(QLabel("対象を選択してください。途中保存した区画も、変更がなければ再利用します。"))
             checks = {}
             for key, state in states.items():
                 check = QCheckBox(f"{processing_data.SOURCES[key][0]}　（{state}）")
@@ -244,7 +245,7 @@ class Preprocessor:
             keys = [key for key, check in checks.items() if check.isChecked()]
             job = JobProgress(self.main, destination, publish=True)
             with job.running():
-                job.steps.append(f"マスター　{master}")
+                job.log(f"マスター　{master}")
                 try:
                     for index, key in enumerate(keys, 1):
                         label = processing_data.SOURCES[key][0]
