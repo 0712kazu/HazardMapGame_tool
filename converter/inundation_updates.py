@@ -8,6 +8,7 @@ from uuid import uuid4
 from osgeo import osr
 from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry, QgsProject, QgsRectangle
 
+from converter.job_progress import report
 from converter.flood_area import AREA_TOLERANCE, _polygon_parts, tiles_for_extent
 from converter.import_history import execute_sql
 
@@ -54,7 +55,10 @@ def record_inundation_updates(dataset, name, previous_fid=None, *, tokyo_surge=F
         bay = tokyo_bay_extent(QgsCoordinateReferenceSystem("EPSG:3857"))
     affected = set()
     try:
-        for feature in layer:
+        count = layer.GetFeatureCount()
+        for index, feature in enumerate(layer):
+            if index % 2000 == 0:
+                report("更新区画を記録", index, count)
             if tokyo_surge and str(feature.GetField(code)).strip() != "13":
                 continue
             source_geometry = feature.GetGeometryRef()
@@ -84,6 +88,7 @@ def record_inundation_updates(dataset, name, previous_fid=None, *, tokyo_surge=F
                         raise ValueError(f"浸水ポリゴンの更新区画を特定できません: {clipped.lastError()}")
                     if clipped.area() > AREA_TOLERANCE:
                         affected.add(tile)
+        report("更新区画を記録", count, count)
     finally:
         layer.SetAttributeFilter(None)
     layer = None

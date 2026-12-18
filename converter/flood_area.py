@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
+from converter.job_progress import report
+
 from qgis.core import (
     NULL,
     QgsCoordinateReferenceSystem,
@@ -269,6 +271,7 @@ def volume_cells(depth_areas, extent):
     block_size = 16 * CELL_SIZE
     for x in range(int(extent.xMinimum()), int(extent.xMaximum()), block_size):
         for y in range(int(extent.yMinimum()), int(extent.yMaximum()), block_size):
+            report()
             rect = QgsRectangle(x, y, min(x + block_size, extent.xMaximum()),
                                 min(y + block_size, extent.yMaximum()))
             block = QgsGeometry.fromRect(rect)

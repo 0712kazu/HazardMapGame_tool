@@ -7,8 +7,8 @@ import csv
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
-    QMessageBox, QProgressDialog, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
+    QMessageBox, QPushButton, QVBoxLayout,
 )
 
 from constants import (
@@ -34,12 +34,13 @@ from constants import (
     SEAMLESS_FILE_LANDUSE_2021,
     OUTPUT_DIR,
 )
-from converter import processing_data
+from converter import job_progress, processing_data
 from converter.flood_import import import_flood_files
 from converter.landuse import import_landuse_2021
 from converter.seamless_import import import_vectors
 from converter.sediment_tiles import import_sediment_files
 from converter.tsunami_import import import_surge_files, import_tsunami_files
+from ui.job_progress import JobProgress, JobResult
 from ui.import_history import review_import_sources, show_import_history
 from hmg_utils import (
     get_shapefiles_from_dir,
@@ -47,6 +48,20 @@ from hmg_utils import (
     geom_type_from_shp,
     merge_shapefiles,
 )
+
+
+def _city_conversion(args):
+    # Keep the elapsed time visible while ogr2ogr is busy dissolving polygons.
+    with subprocess.Popen(args, stderr=subprocess.PIPE) as process:
+        while True:
+            try:
+                _, stderr = process.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                job_progress.report()
+        if process.returncode:
+            raise RuntimeError(stderr.decode(errors="replace").strip()
+                               or f"ogr2ogr 終了コード {process.returncode}")
 
 
 class Preprocessor:
@@ -87,6 +102,7 @@ class Preprocessor:
         self.main.radioButton_custom_geom_polygon.setChecked(True)
 
         self.seamless_processed = []
+        self.import_dialog = None
 
     def load_elements_files_from_dir(self):
         """
@@ -140,7 +156,7 @@ class Preprocessor:
             QMessageBox.warning(self.main, "取り込み履歴", str(error))
 
     def _review(self, hazard, sources):
-        return review_import_sources(self.main, hazard, sources)
+        return review_import_sources(self.import_dialog or self.main, hazard, sources)
 
     def run(self):
         directory = self.main.FileWidgetSeamlessDir.filePath()
@@ -162,24 +178,34 @@ class Preprocessor:
             ("土地利用", self.main.QgsFileWidget_tochiriyou, self.preprocess_tochiriyou),
             ("市区町村", self.main.QgsFileWidget_shikuchoson, self.preprocess_shikuchoson),
         )
-        for hazard, widget, preprocess in imports:
-            if widget.filePath():
-                try:
-                    preprocess(widget.filePath(), directory)
-                except Exception as error:
-                    self.import_errors.append(f"{hazard} · {error}")
-
-        message = "\n".join(self.seamless_processed)
-        if self.import_errors:
-            message += "\n\n取り込み・処理できなかったデータ\n" + "\n".join(self.import_errors)
-        if self.seamless_processed:
-            message += "\n\n処理用データは変更していません。必要なときに「処理用データを作成・更新」を押してください。"
-        QMessageBox.information(self.main, "処理結果", message.strip() or "データがありませんでした。")
+        selected = [(hazard, widget.filePath(), preprocess)
+                    for hazard, widget, preprocess in imports if widget.filePath()]
+        if not selected:
+            QMessageBox.information(self.main, "マスターの取り込み", "取り込むデータを選択してください。")
+            return
+        job = JobProgress(self.main, directory)
+        with job.running():
+            self.import_dialog = job
+            try:
+                for index, (hazard, path, preprocess) in enumerate(selected, 1):
+                    job.begin(hazard, index, len(selected))
+                    job.steps.append(f"入力　{path}")
+                    try:
+                        preprocess(path, directory)
+                    except Exception as error:
+                        self.import_errors.append(f"{hazard} · {error}")
+            finally:
+                self.import_dialog = None
+                job.errors.extend(self.import_errors)
+                job.results.extend(self.seamless_processed)
+                job.results.append("処理用データは変更していません。必要に応じて手動で更新してください。")
 
     def _report_result(self, filename, result):
         message = f"{filename}　取り込み {result.imported}件、スキップ {result.skipped}件"
         if result.cancelled:
             message += "（取り込み中止）"
+            if self.import_dialog:
+                self.import_dialog.cancelled = True
         self.seamless_processed.append(message)
         self.import_errors.extend(f"{filename} · {error}" for error in result.errors)
         return result.imported
@@ -216,29 +242,21 @@ class Preprocessor:
             if not dialog.exec():
                 return
             keys = [key for key, check in checks.items() if check.isChecked()]
-            progress = QProgressDialog("処理用データを準備しています", "中止", 0, 0, self.main)
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setAutoClose(False)
-            progress.setAutoReset(False)
-            progress.show()
-
-            def report(label, done, total):
-                progress.setLabelText(f"{label}　{done} / {total}" if total else f"{label}　対象区画を確認中")
-                progress.setMaximum(total)
-                progress.setValue(done)
-                QApplication.processEvents()
-                if progress.wasCanceled():
-                    raise ValueError("処理を中止しました。完了済みの種類は保存されています。")
-
-            try:
-                counts = processing_data.publish(master, destination, keys, report)
-            finally:
-                progress.close()
-                self.main.hmg_data_generator._set_shikuchoson_csv_data()
-            summary = "\n".join(f"{label}　{n}ファイル" for label, n in counts.items())
-            QMessageBox.information(self.main, "処理用データ", "作成・更新したファイル数\n" + summary)
+            job = JobProgress(self.main, destination, publish=True)
+            with job.running():
+                job.steps.append(f"マスター　{master}")
+                try:
+                    for index, key in enumerate(keys, 1):
+                        label = processing_data.SOURCES[key][0]
+                        job.begin(label, index, len(keys))
+                        counts = processing_data.publish(master, destination, [key])
+                        job.results.append(f"{label}　作成・更新 {counts[label]}ファイル")
+                finally:
+                    self.main.hmg_data_generator._set_shikuchoson_csv_data()
         except Exception as error:
-            QMessageBox.warning(self.main, "処理用データ", str(error))
+            dialog = JobResult(self.main, "処理用データ", "保存先とマスターを確認してください。", str(error))
+            dialog.exec()
+            dialog.deleteLater()
 
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_LANDUSE_2021
@@ -295,26 +313,19 @@ class Preprocessor:
             error_message = "エラーが発生しました。\n\n"
             error_message += "1 shapefile is required for shikuchoson\n"
             error_message += str(len(shapefiles)) + " shapefiles found."
-            QMessageBox.information(None, "エラー", error_message)
-            shutil.rmtree(extracted_dir)
-            return
+            raise ValueError(error_message)
 
         layer_name = os.path.splitext(os.path.basename(shapefiles[0]))[0]
         tmp_cities_file = os.path.join(output_directory, "tmp_cities.gpkg")
         # reproject to EPSG:3857 and order by GCODE
         sql = "SELECT ST_Union(geometry) AS geometry,* "
         sql += f"FROM {layer_name} WHERE KNAME != '' GROUP BY GCODE ORDER BY GCODE"
-        cmd = (
-            f"ogr2ogr -lco ENCODING=UTF-8 -nln tmp_cities -t_srs EPSG:3857 -f GPKG "
-            f'-nlt PROMOTE_TO_MULTI -dialect sqlite -sql "{sql}" '
-            f"{tmp_cities_file}"
-            f" {shapefiles[0]}"
-        )
-        subprocess.run(
-            cmd,
-            shell=True,
-            check=True,
-        )
+        job_progress.report("市区町村を変換", 0, 2, "区域を統合")
+        _city_conversion([
+            "ogr2ogr", "-lco", "ENCODING=UTF-8", "-nln", "tmp_cities", "-t_srs", "EPSG:3857",
+            "-f", "GPKG", "-nlt", "PROMOTE_TO_MULTI", "-dialect", "sqlite", "-sql", sql,
+            tmp_cities_file, shapefiles[0],
+        ])
 
         # calculate bounding box and save to CSV
         sql = "SELECT GCODE,KNAME,NAME,KKANA,KANA,"
@@ -324,17 +335,12 @@ class Preprocessor:
         sql += "ST_Y(ST_PointOnSurface(geometry)) as center_y "
         sql += "FROM tmp_cities"
 
-        cmd = (
-            f"ogr2ogr {os.path.join(output_directory,SEAMLESS_FILE_CITIES)} "
-            f"{tmp_cities_file} "
-            f'-nlt PROMOTE_TO_MULTI -dialect sqlite -sql "{sql}" '
-            f"-f CSV "
-        )
-        subprocess.run(
-            cmd,
-            shell=True,
-            check=True,
-        )
+        job_progress.report("市区町村を変換", 1, 2, "範囲と中心点をCSVに保存")
+        _city_conversion([
+            "ogr2ogr", os.path.join(output_directory, SEAMLESS_FILE_CITIES), tmp_cities_file,
+            "-nlt", "PROMOTE_TO_MULTI", "-dialect", "sqlite", "-sql", sql, "-f", "CSV",
+        ])
+        job_progress.report("市区町村を変換", 2, 2)
 
         # remove tmp files
         os.remove(tmp_cities_file)

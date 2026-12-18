@@ -11,6 +11,7 @@ from typing import Optional
 from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
+from converter.job_progress import report
 from converter.import_history import already_imported, record_import
 from converter.inundation_categories import (
     STORM_SURGE_DEPTHS, flood_depth_fields, tsunami_category_depths, validate_categories,
@@ -98,6 +99,7 @@ def _payload_digest(path):
         with component.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 payload.update(chunk)
+                report()
         digest.update(payload.digest())
     return digest.hexdigest()
 
@@ -151,6 +153,7 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
                 stage = Path(directory) / destination.name
                 translate_to_gpkg(stage, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
                 with _update_dataset(stage) as target:
+                    report("取り込み結果を検査")
                     if verify:
                         verify(source, target, destination.stem, None)
                     record_import(target, hazard, item)
@@ -167,6 +170,7 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
                 if before_append:
                     before_append(target, item, source)
                 append_in_transaction(target, source, destination.stem, hazard, sql=sql, source_crs=item.source_crs)
+                report("取り込み結果を検査")
                 if verify:
                     verify(source, target, destination.stem, previous_fid)
                 record_import(target, hazard, item)
@@ -198,11 +202,15 @@ def _validate_inundation_source(layer, hazard):
     checks = [(fields[f], [fields[g] for g in guards], counts[f]) for f, _, guards in columns]
     layer.ResetReading()
     try:
-        for feature in layer:
+        count = layer.GetFeatureCount()
+        for row, feature in enumerate(layer):
+            if row % 2000 == 0:
+                report("浸水区分を検査", row, count)
             for index, guards, counter in checks:
                 if guards and any(feature.IsFieldSetAndNotNull(g) for g in guards):
                     continue
                 counter[feature.GetField(index)] += 1
+        report("浸水区分を検査", count, count)
     finally:
         layer.ResetReading()
     for field, depths, _ in columns:
@@ -224,9 +232,11 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
         candidates = []
         pending_digests = set()
         folders = []
-        for index, archive in enumerate(sorted(
+        archives = sorted(
             path for path in root.iterdir() if path.is_file() and path.suffix.lower() == ".zip"
-        )):
+        )
+        for index, archive in enumerate(archives):
+            report("ZIPを展開", index, len(archives), archive.name)
             extracted = temporary / str(index)
             extracted.mkdir()
             try:
@@ -235,9 +245,13 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                 result.errors.append(f"{archive.name}: {error}")
                 continue
             folders.append((extracted, archive.name))
+        if archives:
+            report("ZIPを展開", len(archives), len(archives))
         for folder, archive in [*folders, (root, "")]:
-            for path in _discover(folder, formats, temporary if folder == root else None):
+            paths = list(_discover(folder, formats, temporary if folder == root else None))
+            for index, path in enumerate(paths):
                 filename = f"{archive} / {path.name}" if archive else path.name
+                report("入力を確認", index, len(paths), filename)
                 try:
                     digest = _payload_digest(path)
                     if digest in pending_digests or already_imported(destination, digest):
@@ -262,13 +276,16 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                         pending_digests.add(digest)
                 except Exception as error:
                     result.errors.append(f"{filename}: {error}")
+            if paths:
+                report("入力を確認", len(paths), len(paths))
         if not candidates and not (result.skipped or result.errors):
             result.errors.append(f"{hazard}の対象データが見つかりません。")
         if candidates and review is not None and not review(hazard, candidates):
             result.cancelled = True
             return result
 
-        for item in candidates:
+        for index, item in enumerate(candidates):
+            report("ファイルを取り込み", index, len(candidates), item.filename)
             try:
                 if _payload_digest(item.path) != item.digest:
                     raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
@@ -285,4 +302,5 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                     result.skipped += 1
             except Exception as error:
                 result.errors.append(f"{item.filename}: {error}")
+            report("ファイルを取り込み", index + 1, len(candidates), item.filename)
     return result

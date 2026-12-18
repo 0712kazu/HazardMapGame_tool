@@ -17,6 +17,7 @@ from qgis.PyQt.QtCore import QLockFile, QMetaType
 
 import constants as c
 from converter import flood_area
+from converter.job_progress import report
 from converter.inundation_updates import tokyo_bay_extent
 from converter.landuse import LanduseTiles, landuse_category_field, landuse_master_path
 from converter.sediment_tiles import SedimentTiles
@@ -120,7 +121,9 @@ def _whole(source, features, columns):
     fields.append(QgsField("origin_id", QMetaType.Type.LongLong))
     result = QgsMemoryProviderUtils.createMemoryLayer("source", fields, source.wkbType(), source.crs())
     rows = []
-    for feature in features:
+    for i, feature in enumerate(features):
+        if i % 1000 == 0:
+            report()
         if not feature.geometry().isGeosValid():
             continue
         row = QgsFeature(fields)
@@ -163,12 +166,15 @@ def _build(key, source, extent, features, polygons):
 def _tiles(source, progress):
     transform = _transform(source.crs(), _web())
     keys = set()
+    count = source.featureCount()
     for i, f in enumerate(source.getFeatures(QgsFeatureRequest().setNoAttributes())):
-        if i % 5000 == 0:
+        if i % 1000 == 0:
+            report("対象区画を特定", i, count)
             progress(0, 0)
         if f.hasGeometry() and not f.geometry().isEmpty():
             keys.update(k for k, _ in flood_area.tiles_for_extent(
                 transform.transformBoundingBox(f.geometry().boundingBox())))
+    report("対象区画を特定", count, count)
     return sorted(keys)
 
 
@@ -178,7 +184,8 @@ def _copy(source, target):
     else:
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
                 closing(sqlite3.connect(target)) as dst:
-            src.backup(dst)
+            src.backup(dst, pages=1024, progress=lambda _, left, total: report(
+                "ファイルをコピー", total - left, total, source.name))
 
 
 def _prepare(key, path, root, stage, old, progress):
@@ -191,7 +198,10 @@ def _prepare(key, path, root, stage, old, progress):
                 and existing.stat().st_size == previous[""]["size"]):
             return old
         target = _file(stage, key, "")
+        report("ファイルをコピー", 0, 1, path.name)
         _copy(path, target)
+        report("ファイルをコピー", 1, 1, path.name)
+        progress(1, 1)
         manifest["files"][""] = {"size": target.stat().st_size}
     else:
         source = readonly(path, key)
@@ -203,8 +213,9 @@ def _prepare(key, path, root, stage, old, progress):
         keys = _tiles(source, progress)
         (stage / key).mkdir()
         for i, (x, y) in enumerate(keys):
-            progress(i, len(keys))
             tile = f"{x}_{y}"
+            report("区画を作成・更新", i, len(keys), tile)
+            progress(i, len(keys))
             extent = flood_area.tile_extent(x, y)
             request = QgsFeatureRequest().setFilterRect(to_source.transformBoundingBox(extent))
             request.setFlags(QgsFeatureRequest.ExactIntersect)
@@ -213,7 +224,9 @@ def _prepare(key, path, root, stage, old, progress):
             if not features:
                 continue
             digest = sha256(repr((source.crs().toWkt(), source.fields().names())).encode())
-            for f in sorted(features, key=lambda f: f.id()):
+            for j, f in enumerate(sorted(features, key=lambda f: f.id())):
+                if j % 2000 == 0:
+                    report()
                 digest.update(repr((f.id(), f.attributes())).encode())
                 digest.update(bytes(f.geometry().asWkb()))
             signature = digest.hexdigest()
@@ -227,6 +240,7 @@ def _prepare(key, path, root, stage, old, progress):
             layers = _build(key, source, extent, features, builder)
             flood_area.save_cache(target, *layers, hazard=SOURCES[key][0])
             manifest["files"][tile] = {"signature": signature, "size": target.stat().st_size}
+        report("区画を作成・更新", len(keys), len(keys))
         progress(len(keys), len(keys))
     if stamp != _stamp(path):
         raise ValueError(f"処理中にマスターが変更されました: {path.name}")
@@ -257,6 +271,7 @@ def publish(master, destination, keys, progress=lambda label, done, total: None)
             with TemporaryDirectory(dir=root, prefix="work-") as tmp:
                 stage = Path(tmp)
                 record = _prepare(key, paths[key], root, stage, old, partial(progress, label))
+                report("保存内容を確認")
                 changed = []
                 for tile in record["files"]:
                     new = _file(stage, key, tile)

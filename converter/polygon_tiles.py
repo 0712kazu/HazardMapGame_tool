@@ -14,6 +14,7 @@ from qgis.core import (
 )
 
 from converter import flood_area
+from converter.job_progress import report
 from converter.cache_location import selected_folder, tile_directory
 
 
@@ -72,7 +73,9 @@ class PolygonTiles:
     def _build_tile(self, extent):
         request = self._request().setFilterRect(self.to_source.transformBoundingBox(extent))
         candidates = []
-        for feature in self.master.getFeatures(request):
+        for i, feature in enumerate(self.master.getFeatures(request)):
+            if i % 1000 == 0:
+                report()
             geometry = feature.geometry()
             # Match the previous scoring path's invalid-geometry filter.
             if geometry.isEmpty() or not geometry.isGeosValid():

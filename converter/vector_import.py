@@ -2,6 +2,8 @@
 
 from osgeo import gdal
 
+from converter.job_progress import translation_options
+
 
 def translate_to_gpkg(destination, source, layer_name, hazard, *, sql=None, source_crs=None):
     append = destination.exists()
@@ -49,4 +51,5 @@ def _translate(target, source, layer_name, crs, append, sql, transaction_size, s
         makeValid=True,
         transactionSize=transaction_size,
         options=["-unsetFid"],
+        **translation_options(),
     )
