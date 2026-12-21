@@ -92,3 +92,8 @@ def write_history_csv(path, rows):
         writer = csv.writer(handle)
         writer.writerow(CSV_COLUMNS)
         writer.writerows(rows)
+
+
+def imported_shapefiles(path):
+    return {name.rsplit(" / ", 1)[-1].casefold() for name, in
+            _read(path, f"SELECT filename FROM {TABLE} WHERE lower(filename) LIKE '%.shp'")}

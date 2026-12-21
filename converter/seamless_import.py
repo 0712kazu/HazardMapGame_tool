@@ -1,6 +1,9 @@
 """Discover vector deliveries, skip matching payloads, and import independently."""
 
 from collections import Counter
+from contextlib import ExitStack, nullcontext
+import json
+from zipfile import ZipFile
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -12,13 +15,15 @@ from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
 from converter.job_progress import log_event, report
-from converter.import_history import already_imported, next_source_id, record_import
+from converter.import_history import already_imported, imported_shapefiles, next_source_id, record_import
 from converter.inundation_categories import (
     STORM_SURGE_DEPTHS, flood_depth_fields, tsunami_category_depths, validate_categories,
 )
 from converter.inundation_updates import last_feature_id, record_inundation_updates
 from converter.vector_import import append_in_transaction, translate_to_gpkg
-from hmg_utils import extract_sjis_zip
+from converter.zip_delivery import (
+    SIDECARS, extract_member, file_hash, list_members,
+)
 
 
 _PREFECTURES = (
@@ -39,6 +44,7 @@ class ImportSource:
     region: str = ""
     year: Optional[int] = None
     source_crs: Optional[str] = None
+    variants: list = field(default_factory=list)
     source_id: Optional[int] = None
 
 
@@ -97,7 +103,7 @@ def _metadata(path, archive):
 def _payload_digest(path):
     files = [path]
     if path.suffix.lower() == ".shp":
-        sidecars = {".shx", ".dbf", ".prj", ".cpg", ".qpj"}
+        sidecars = SIDECARS
         files.extend(sorted((
             candidate for candidate in path.parent.iterdir()
             if candidate.is_file() and candidate.stem.casefold() == path.stem.casefold()
@@ -113,15 +119,6 @@ def _payload_digest(path):
                 report()
         digest.update(payload.digest())
     return digest.hexdigest()
-
-
-def _excluded_sediment_line(hazard, path):
-    if hazard == "土砂災害警戒区域" and re.fullmatch(
-        r"A33-(?:[0-9]{2}|[0-9]{4})_[0-9]{2}Line\.(?:geojson|shp)", path.name.rsplit("\\", 1)[-1], re.I
-    ):
-        log_event(f"土砂災害の線データを対象外にしました　{path.name}")
-        return True
-    return False
 
 
 def _discover(folder, formats, exclude=None):
@@ -266,92 +263,248 @@ def _validate_inundation_source(layer, hazard):
             validate_categories(hazard, field, counts[field], depths)
 
 
+@dataclass
+class Delivery:
+    archive: Optional[Path]
+    items: list
+    stamp: tuple = ()
+    error: str = ""
+
+
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _excluded_sediment_line(hazard, path):
+    if hazard == "土砂災害警戒区域" and re.fullmatch(
+        r"A33-(?:[0-9]{2}|[0-9]{4})_[0-9]{2}Line\.(?:geojson|shp)", path.name.rsplit("\\", 1)[-1], re.I
+    ):
+        log_event(f"土砂災害の線データを対象外にしました　{path.name}")
+        return True
+    return False
+
+
+def plan_inputs(root_directory, hazard, formats=(".shp", ".geojson")):
+    """Collect filenames for one review. No ZIP payloads are extracted here."""
+    root = Path(root_directory).resolve()
+    deliveries = []
+    archives = sorted(p for p in root.iterdir() if p.is_file() and p.suffix.lower() == ".zip")
+    for index, archive in enumerate(archives):
+        report("ZIPの一覧を確認", index, len(archives), archive.name)
+        delivery = Delivery(archive, [])
+        deliveries.append(delivery)
+        try:
+            delivery.stamp = _stamp(archive)
+            with ZipFile(archive) as z:
+                variants = list_members(z, formats)
+            variants = [v for v in variants if not _excluded_sediment_line(hazard, v[0].path)]
+            if hazard == "洪水":
+                # A31-30 is duration, not depth. Leave the original ZIP intact.
+                count = len(variants)
+                variants = [v for v in variants if not re.match(
+                    r"^A31a?-30-(?:[0-9]{2}|[0-9]{4})_", v[0].path.name, re.I)]
+                if len(variants) != count:
+                    log_event(f"{archive.name}　浸水継続時間 {count - len(variants)}件は展開対象外")
+            _, outer_region, _ = _metadata(archive, "")
+            for choices in variants:
+                path = Path(choices[0].path.name)
+                provider, region, year = _metadata(path, archive.name)
+                if hazard == "洪水" and outer_region:
+                    region = outer_region
+                item = ImportSource(path, f"{archive.name} / {path.name}", "", provider,
+                                    region, year, variants=choices)
+                delivery.items.append(item)
+            if not variants:
+                delivery.error = "対象形式のファイルがありません。"
+        except Exception as error:
+            delivery.error = str(error)
+    loose = []
+    for path in _discover(root, formats):
+        if _excluded_sediment_line(hazard, path):
+            continue
+        loose.append(ImportSource(path, path.name, _payload_digest(path), *_metadata(path, "")))
+    if loose:
+        deliveries.append(Delivery(None, loose))
+    return deliveries
+
+
+def _known_zip(receipt, destination, items):
+    if not receipt.is_file() or not destination.is_file():
+        return False
+    try:
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+        return (isinstance(saved, list) and len(saved) == len(items)
+                and all(isinstance(entry, list) and len(entry) == 3
+                        and entry[:2] == [item.filename, item.year]
+                        and isinstance(entry[2], str) and already_imported(destination, entry[2])
+                        for entry, item in zip(saved, items)))
+    except (OSError, ValueError):
+        return False
+
+
+def _save_receipt(receipt, items):
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=receipt.parent) as tmp:
+        saved = Path(tmp) / "done"
+        saved.write_text(json.dumps([[i.filename, i.year, i.digest] for i in items]), encoding="utf-8")
+        saved.replace(receipt)
+
+
+_ALREADY_IMPORTED = object()
+
+
+def _open_accepted(path, accepts, stack):
+    """Keep only the accepted dataset open through validation, import and verification."""
+    with ExitStack() as candidate:
+        dataset = candidate.enter_context(_open_vector(path))
+        layer = dataset.GetLayer()
+        if layer is None or not (accepts(layer, path) if accepts else is_polygon(layer)):
+            return None
+        if layer.GetFeatureCount() == 0:
+            raise ValueError("取り込める地物がありません。")
+        # Acceptance checks may read features. Start subsequent scans at feature one.
+        layer.ResetReading()
+        stack.enter_context(candidate.pop_all())
+        return dataset
+
+
+def _select(item, z, folder, destination, accepts, previous_shp, stack):
+    if z is None:
+        if _payload_digest(item.path) != item.digest:
+            raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
+        return _open_accepted(item.path, accepts, stack)
+    # A prior version could import only the SHP in a dual-format delivery.
+    # Verify its actual digest before preferring that existing history entry.
+    extracted = {}
+    variants = item.variants
+    if len(variants) > 1 and variants[1].path.name.casefold() in previous_shp:
+        shp = extract_member(z, variants[1], folder / "s")
+        extracted[1] = shp
+        digest = _payload_digest(shp)
+        if already_imported(destination, digest):
+            item.path, item.digest = shp, digest
+            item.filename = f"{Path(z.filename).name} / {shp.name}"
+            return _ALREADY_IMPORTED
+    for i, member in enumerate(variants):
+        path = extracted.get(i) or extract_member(z, member, folder / str(i))
+        try:
+            source = _open_accepted(path, accepts, stack)
+            if source is None:
+                if i + 1 < len(variants):
+                    log_event(f"対象属性なし・別形式を確認　{item.filename}")
+                continue
+        except (ValueError, RuntimeError) as error:
+            if i + 1 == len(variants):
+                raise
+            log_event(f"別形式を確認　{item.filename}　{error}")
+            continue
+        item.path, item.digest = path, _payload_digest(path)
+        if i:
+            item.filename = f"{Path(z.filename).name} / {path.name}"
+        if len(variants) > 1:
+            log_event(f"同名の別形式を除外　採用 {item.filename}")
+        return source
+    return None
+
+
 def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fields=None,
                    before_append=None, formats=(".shp", ".geojson"), review=None,
                    track_inundation=False, verify=None):
-    root = Path(root_directory).resolve()
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     result = ImportResult()
-    with TemporaryDirectory(dir=destination.parent) as directory:
-        temporary = Path(directory)
-        candidates = []
-        pending_digests = set()
-        folders = []
-        archives = sorted(
-            path for path in root.iterdir() if path.is_file() and path.suffix.lower() == ".zip"
-        )
-        for index, archive in enumerate(archives):
-            report("ZIPを展開", index, len(archives), archive.name)
-            extracted = temporary / str(index)
-            extracted.mkdir()
-            try:
-                extract_sjis_zip(str(archive), str(extracted))
-            except Exception as error:
-                result.add_error(f"{archive.name}: {error}")
-                continue
-            folders.append((extracted, archive.name))
-        if archives:
-            report("ZIPを展開", len(archives), len(archives))
-        for folder, archive in [*folders, (root, "")]:
-            paths = [
-                path for path in _discover(folder, formats, temporary if folder == root else None)
-                if not _excluded_sediment_line(hazard, path)
-            ]
-            for index, path in enumerate(paths):
-                filename = f"{archive} / {path.name}" if archive else path.name
-                report("入力を確認", index, len(paths), filename)
-                try:
-                    digest = _payload_digest(path)
-                    if digest in pending_digests or already_imported(destination, digest):
-                        log_event(f"重複スキップ　{filename}")
-                        result.skipped += 1
-                        continue
-                    with _open_vector(path) as source:
-                        layer = source.GetLayer()
-                        valid = layer is not None and (
-                            accepts(layer, path) if accepts else is_polygon(layer)
-                        )
-                        crs = None
-                        if valid and layer.GetFeatureCount() == 0:
-                            raise ValueError("取り込める地物がありません。")
-                        if (valid and layer.GetSpatialRef() is None and re.match(
-                            r"^G04-d-11_\d{4}-jgd(?:_|$)", path.stem, re.IGNORECASE
-                        )):
-                            crs = "EPSG:4612"
-                        layer = None
-                    if valid:
-                        provider, region, year = _metadata(path, archive)
-                        candidates.append(ImportSource(path, filename, digest, provider, region, year, crs))
-                        pending_digests.add(digest)
-                except Exception as error:
-                    result.add_error(f"{filename}: {error}")
-            if paths:
-                report("入力を確認", len(paths), len(paths))
-        if not candidates and not (result.skipped or result.errors):
-            result.add_error(f"{hazard}の対象データが見つかりません。")
-        if candidates and review is not None and not review(hazard, candidates):
-            result.cancelled = True
-            return result
+    deliveries = plan_inputs(root_directory, hazard, formats)
+    items = [item for d in deliveries for item in d.items]
+    if items and review is not None and not review(hazard, items):
+        result.cancelled = True
+        return result
+    if not deliveries:
+        result.add_error(f"{hazard}の対象データが見つかりません。")
+        return result
 
-        for index, item in enumerate(candidates):
-            report("ファイルを取り込み", index, len(candidates), item.filename)
-            try:
-                if _payload_digest(item.path) != item.digest:
-                    raise ValueError("確認後に元ファイルが更新されました。選び直してください。")
-                with _open_vector(item.path) as source:
-                    if track_inundation:
-                        _validate_inundation_source(source.GetLayer(), hazard)
-                    imported = _commit(
-                        destination, source, item, hazard, temporary, text_fields, before_append, track_inundation, verify,
-                    )
-                if imported:
-                    log_event(f"取り込み確定　{item.filename}")
-                    result.imported += 1
-                else:
-                    log_event(f"重複スキップ　{item.filename}")
-                    result.skipped += 1
-            except Exception as error:
-                result.add_error(f"{item.filename}: {error}")
-            report("ファイルを取り込み", index + 1, len(candidates), item.filename)
+    previous_shp = set()
+    if any(len(i.variants) > 1 for i in items):
+        previous_shp = imported_shapefiles(destination)
+
+    zip_total = sum(d.archive is not None for d in deliveries)
+    zip_done = done = 0
+
+    for delivery in deliveries:
+        archive = delivery.archive
+        name = archive.name if archive else "展開済みファイル"
+        offset = done
+        try:
+            if delivery.error:
+                raise ValueError(delivery.error)
+            complete = True
+            errors_before = len(result.errors)
+            accepted_before = result.imported + result.skipped
+            if archive:
+                if _stamp(archive) != delivery.stamp:
+                    raise ValueError("確認後にZIPが変更されました。")
+                report("ZIPを照合", zip_done, zip_total, name)
+                digest = file_hash(archive)
+                receipt = destination.parent / "zip_records" / destination.stem / (digest + ".json")
+            if archive and _known_zip(receipt, destination, delivery.items):
+                result.skipped += len(delivery.items)
+                log_event(f"ZIP展開省略　{name}　{len(delivery.items)}件")
+            else:
+                with TemporaryDirectory(dir=destination.parent, prefix="z-") as tmp, (
+                        ZipFile(archive) if archive else nullcontext()) as z:
+                    temporary = Path(tmp)
+                    for index, item in enumerate(delivery.items):
+                        report("展開・入力確認" if archive else "入力を確認", done, len(items), item.filename)
+                        try:
+                            with ExitStack() as stack:
+                                source = _select(item, z, temporary / str(index), destination,
+                                                 accepts, previous_shp, stack)
+                                if source is None:
+                                    complete = False
+                                    log_event(f"対象外　{item.filename}")
+                                    continue
+                                if item.path.suffix.lower() == ".shp":
+                                    # A later ZIP in this batch can contain both formats.
+                                    previous_shp.add(item.path.name.casefold())
+                                if source is _ALREADY_IMPORTED or already_imported(destination, item.digest):
+                                    result.skipped += 1
+                                    log_event(f"重複スキップ　{item.filename}")
+                                    continue
+                                report("ファイルを取り込み", done, len(items), item.filename)
+                                if (source.GetLayer().GetSpatialRef() is None and re.match(
+                                        r"^G04-d-11_\d{4}-jgd(?:_|$)", item.path.stem, re.IGNORECASE)):
+                                    item.source_crs = "EPSG:4612"
+                                if track_inundation:
+                                    _validate_inundation_source(source.GetLayer(), hazard)
+                                imported = _commit(destination, source, item, hazard, temporary, text_fields,
+                                                   before_append, track_inundation, verify)
+                            if imported:
+                                result.imported += 1
+                                log_event(f"取り込み確定　{item.filename}")
+                            else:
+                                result.skipped += 1
+                                log_event(f"重複スキップ　{item.filename}")
+                        except Exception as error:
+                            result.add_error(f"{item.filename}: {error}")
+                            complete = False
+                        finally:
+                            done += 1
+                if archive and complete:
+                    if _stamp(archive) != delivery.stamp:
+                        raise ValueError("取り込み中にZIPが変更されました。原本を確認してください。")
+                    _save_receipt(receipt, delivery.items)
+            if archive and not complete:
+                log_event(f"未取込のファイルあり　原本を保持　{name}")
+                if len(result.errors) == errors_before:
+                    if result.imported + result.skipped == accepted_before:
+                        result.add_error(f"{name} に{hazard}の対象データがありません。")
+                    elif track_inundation:
+                        result.add_error(f"{name} に対象外のファイルがあります。")
+        except Exception as error:
+            result.add_error(f"{name}: {error}")
+        done = offset + len(delivery.items)
+        zip_done += int(bool(archive))
+        report("入力の処理", done, len(items), name)
+    if not (result.imported or result.skipped or result.errors or result.cancelled):
+        result.add_error(f"{hazard}の対象データが見つかりません。")
     return result
