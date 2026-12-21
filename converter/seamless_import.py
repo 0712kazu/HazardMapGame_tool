@@ -57,6 +57,12 @@ def _metadata(path, archive):
     for name in (path.name, archive):
         # Some official ZIPs store Windows-style paths even when extracted on macOS.
         name = name.rsplit("\\", 1)[-1]
+        # National J-SHIS probability maps use a reference year.
+        quake = re.fullmatch(
+            r"P-Y((?:19|20)[0-9]{2})-MAP-(?:MAX|AVR)-TTL_MTTL-SHAPE\.(?:shp|zip)", name, re.I
+        )
+        if quake:
+            return "J-SHIS", "全国", int(quake.group(1))
         # River files put the inundation category before the year, unlike the ZIP name.
         match = re.match(
             r"^(A31a)-\d{2}-(\d{4}|\d{2})_(\d{2})(?=_[a-z0-9]{10}_\d{2}\.)",
@@ -106,6 +112,15 @@ def _payload_digest(path):
                 report()
         digest.update(payload.digest())
     return digest.hexdigest()
+
+
+def _excluded_sediment_line(hazard, path):
+    if hazard == "土砂災害警戒区域" and re.fullmatch(
+        r"A33-(?:[0-9]{2}|[0-9]{4})_[0-9]{2}Line\.(?:geojson|shp)", path.name.rsplit("\\", 1)[-1], re.I
+    ):
+        log_event(f"土砂災害の線データを対象外にしました　{path.name}")
+        return True
+    return False
 
 
 def _discover(folder, formats, exclude=None):
@@ -252,7 +267,10 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
         if archives:
             report("ZIPを展開", len(archives), len(archives))
         for folder, archive in [*folders, (root, "")]:
-            paths = list(_discover(folder, formats, temporary if folder == root else None))
+            paths = [
+                path for path in _discover(folder, formats, temporary if folder == root else None)
+                if not _excluded_sediment_line(hazard, path)
+            ]
             for index, path in enumerate(paths):
                 filename = f"{archive} / {path.name}" if archive else path.name
                 report("入力を確認", index, len(paths), filename)
