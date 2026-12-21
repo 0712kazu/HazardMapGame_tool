@@ -22,7 +22,7 @@ from converter.inundation_categories import (
 from converter.inundation_updates import last_feature_id, record_inundation_updates
 from converter.vector_import import append_in_transaction, translate_to_gpkg
 from converter.zip_delivery import (
-    SIDECARS, extract_member, file_hash, list_members,
+    SIDECARS, archive_folder, archive_zip, extract_member, file_hash, list_members,
 )
 
 
@@ -45,6 +45,8 @@ class ImportSource:
     year: Optional[int] = None
     source_crs: Optional[str] = None
     variants: list = field(default_factory=list)
+    warning: str = ""
+    hazard: str = ""
     source_id: Optional[int] = None
 
 
@@ -54,6 +56,7 @@ class ImportResult:
     skipped: int = 0
     errors: list = field(default_factory=list)
     cancelled: bool = False
+    archived: int = 0
 
     def add_error(self, message):
         self.errors.append(message)
@@ -92,6 +95,8 @@ def _metadata(path, archive):
                     scope = f"{_PREFECTURES[int(region) - 1]}（{region}）"
                 else:
                     scope = f"都道府県コード {region}"
+            elif product in ("A31", "A31A") and len(region) == 2 and int(region) >= 80:
+                scope = f"管理主体コード {region}"
             elif len(region) == 4 and product in ("L03-B", "G04-D"):
                 scope = f"1次メッシュ {region}"
             else:
@@ -285,13 +290,15 @@ def _excluded_sediment_line(hazard, path):
     return False
 
 
-def plan_inputs(root_directory, hazard, formats=(".shp", ".geojson")):
+def plan_inputs(root_directory, hazard, formats=(".shp", ".geojson"), *, cancelled=lambda: False):
     """Collect filenames for one review. No ZIP payloads are extracted here."""
     root = Path(root_directory).resolve()
     deliveries = []
     archives = sorted(p for p in root.iterdir() if p.is_file() and p.suffix.lower() == ".zip")
     for index, archive in enumerate(archives):
         report("ZIPの一覧を確認", index, len(archives), archive.name)
+        if cancelled():
+            return []
         delivery = Delivery(archive, [])
         deliveries.append(delivery)
         try:
@@ -306,14 +313,19 @@ def plan_inputs(root_directory, hazard, formats=(".shp", ".geojson")):
                     r"^A31a?-30-(?:[0-9]{2}|[0-9]{4})_", v[0].path.name, re.I)]
                 if len(variants) != count:
                     log_event(f"{archive.name}　浸水継続時間 {count - len(variants)}件は展開対象外")
-            _, outer_region, _ = _metadata(archive, "")
+            _, outer_region, outer_year = _metadata(archive, "")
             for choices in variants:
                 path = Path(choices[0].path.name)
                 provider, region, year = _metadata(path, archive.name)
+                warning = ""
+                if outer_year and year is not None and year != outer_year:
+                    warning = f"ZIPは{outer_year}年度、内部は{year}年度。年度を入力してください。"
+                    year = None
                 if hazard == "洪水" and outer_region:
                     region = outer_region
                 item = ImportSource(path, f"{archive.name} / {path.name}", "", provider,
-                                    region, year, variants=choices)
+                                    region, year,
+                                    variants=choices, warning=warning, hazard=hazard)
                 delivery.items.append(item)
             if not variants:
                 delivery.error = "対象形式のファイルがありません。"
@@ -321,9 +333,11 @@ def plan_inputs(root_directory, hazard, formats=(".shp", ".geojson")):
             delivery.error = str(error)
     loose = []
     for path in _discover(root, formats):
+        if cancelled():
+            return []
         if _excluded_sediment_line(hazard, path):
             continue
-        loose.append(ImportSource(path, path.name, _payload_digest(path), *_metadata(path, "")))
+        loose.append(ImportSource(path, path.name, _payload_digest(path), *_metadata(path, ""), hazard=hazard))
     if loose:
         deliveries.append(Delivery(None, loose))
     return deliveries
@@ -410,11 +424,17 @@ def _select(item, z, folder, destination, accepts, previous_shp, stack):
 
 def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fields=None,
                    before_append=None, formats=(".shp", ".geojson"), review=None,
-                   track_inundation=False, verify=None):
+                   track_inundation=False, verify=None, deliveries=None, archive_dir=None,
+                   progress=None, cancelled=lambda: False):
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     result = ImportResult()
-    deliveries = plan_inputs(root_directory, hazard, formats)
+    archive_dir = archive_folder(root_directory, archive_dir)
+    if deliveries is None:
+        deliveries = plan_inputs(root_directory, hazard, formats, cancelled=cancelled)
+    if cancelled():
+        result.cancelled = True
+        return result
     items = [item for d in deliveries for item in d.items]
     if items and review is not None and not review(hazard, items):
         result.cancelled = True
@@ -430,13 +450,23 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fi
     zip_total = sum(d.archive is not None for d in deliveries)
     zip_done = done = 0
 
+    def notify(current=""):
+        if progress:
+            progress(zip_done, zip_total, done, len(items), result, current)
+
     for delivery in deliveries:
         archive = delivery.archive
         name = archive.name if archive else "展開済みファイル"
+        notify(name)
         offset = done
         try:
+            if cancelled():
+                result.cancelled = True
+                break
             if delivery.error:
                 raise ValueError(delivery.error)
+            if any(i.warning and i.year is None for i in delivery.items):
+                raise ValueError("ZIPと内部名の年度が異なります。公表年度を確認してください。")
             complete = True
             errors_before = len(result.errors)
             accepted_before = result.imported + result.skipped
@@ -444,7 +474,13 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fi
                 if _stamp(archive) != delivery.stamp:
                     raise ValueError("確認後にZIPが変更されました。")
                 report("ZIPを照合", zip_done, zip_total, name)
+                if cancelled():
+                    result.cancelled = True
+                    break
                 digest = file_hash(archive)
+                if cancelled():
+                    result.cancelled = True
+                    break
                 receipt = destination.parent / "zip_records" / destination.stem / (digest + ".json")
             if archive and _known_zip(receipt, destination, delivery.items):
                 result.skipped += len(delivery.items)
@@ -454,7 +490,14 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fi
                         ZipFile(archive) if archive else nullcontext()) as z:
                     temporary = Path(tmp)
                     for index, item in enumerate(delivery.items):
+                        if cancelled():
+                            result.cancelled = True
+                            break
+                        notify(f"{item.year or '年度不明'} {item.region}　{item.filename}")
                         report("展開・入力確認" if archive else "入力を確認", done, len(items), item.filename)
+                        if cancelled():
+                            result.cancelled = True
+                            break
                         try:
                             with ExitStack() as stack:
                                 source = _select(item, z, temporary / str(index), destination,
@@ -474,8 +517,14 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fi
                                 if (source.GetLayer().GetSpatialRef() is None and re.match(
                                         r"^G04-d-11_\d{4}-jgd(?:_|$)", item.path.stem, re.IGNORECASE)):
                                     item.source_crs = "EPSG:4612"
+                                if cancelled():
+                                    result.cancelled = True
+                                    break
                                 if track_inundation:
                                     _validate_inundation_source(source.GetLayer(), hazard)
+                                if cancelled():
+                                    result.cancelled = True
+                                    break
                                 imported = _commit(destination, source, item, hazard, temporary, text_fields,
                                                    before_append, track_inundation, verify)
                             if imported:
@@ -488,23 +537,43 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fi
                             result.add_error(f"{item.filename}: {error}")
                             complete = False
                         finally:
-                            done += 1
-                if archive and complete:
+                            if not result.cancelled:
+                                done += 1
+                if archive and complete and not cancelled() and not result.cancelled:
                     if _stamp(archive) != delivery.stamp:
                         raise ValueError("取り込み中にZIPが変更されました。原本を確認してください。")
                     _save_receipt(receipt, delivery.items)
-            if archive and not complete:
+            if cancelled() or result.cancelled:
+                result.cancelled = True
+                break
+            if archive and archive_dir and complete:
+                notify(name)
+                years = {i.year for i in delivery.items}
+                if len(years) != 1 or None in years or any(i.warning for i in delivery.items):
+                    raise ValueError("年度不明または年度不一致のためZIPを入力側に残しました。")
+                report("archive に移動", zip_done, zip_total, name)
+                if not cancelled():
+                    if archive_zip(archive, archive_dir, years.pop(), digest, cancelled):
+                        result.archived += 1
+            elif archive and not complete:
                 log_event(f"未取込のファイルあり　原本を保持　{name}")
                 if len(result.errors) == errors_before:
                     if result.imported + result.skipped == accepted_before:
                         result.add_error(f"{name} に{hazard}の対象データがありません。")
-                    elif track_inundation:
-                        result.add_error(f"{name} に対象外のファイルがあります。")
+                    elif archive_dir or track_inundation:
+                        result.add_error(f"{name} に対象外のファイルがあります。ZIPを入力側に残しました。")
         except Exception as error:
             result.add_error(f"{name}: {error}")
+        if cancelled():
+            result.cancelled = True
+            break
         done = offset + len(delivery.items)
         zip_done += int(bool(archive))
+        notify()
         report("入力の処理", done, len(items), name)
+    if cancelled() or result.cancelled:
+        result.cancelled = True
+        notify()
     if not (result.imported or result.skipped or result.errors or result.cancelled):
         result.add_error(f"{hazard}の対象データが見つかりません。")
     return result

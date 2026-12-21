@@ -105,8 +105,8 @@ def _verify_river_codes(source, target, layer_name, previous_fid):
         saved.SetAttributeFilter(None)
 
 
-def import_flood_files(root_directory, output_path, *, review=None):
+def import_flood_files(root_directory, output_path, *, review=None, **options):
     return import_vectors(
-        root_directory, output_path, "洪水", accepts=_accept_flood, review=review, track_inundation=True,
+        root_directory, output_path, "洪水", accepts=_accept_flood, review=review, **options, track_inundation=True,
         text_fields=_numeric_river_fields, before_append=_prepare_river_fields, verify=_verify_river_codes,
     )

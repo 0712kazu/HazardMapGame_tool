@@ -99,22 +99,28 @@ class JobProgress(QDialog):
         self.phase = ""
         self.before = None
         layout = QVBoxLayout(self)
+        self.defer_success = False
+        self.summary = []
+        self.step = QLabel()
+        self.plan_size = None
+        self.counts = {}
+        self.current_index = 0
+        self.overall = QLabel()
+        self.overall.setTextFormat(Qt.PlainText)
+        self.overall.setWordWrap(True)
         self.label = QLabel()
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.elapsed = QLabel()
-        for widget in (self.label, self.detail, self.bar, self.elapsed):
+        for widget in (self.step, self.overall, self.label, self.detail, self.bar, self.elapsed):
             layout.addWidget(widget)
         self.detail.setTextFormat(Qt.PlainText)
-        if publish:
-            self.stop = QPushButton("中止")
-            self.stop.setAutoDefault(False)
-            self.stop.clicked.connect(self.reject)
-            layout.addWidget(self.stop)
-        else:
-            self.setWindowFlag(Qt.WindowCloseButtonHint, False)
+        self.stop = QPushButton("中止")
+        self.stop.setAutoDefault(False)
+        self.stop.clicked.connect(self.reject)
+        layout.addWidget(self.stop)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
 
@@ -154,15 +160,37 @@ class JobProgress(QDialog):
         self.log(f"{platform.system()} {platform.release()}　QGIS {Qgis.QGIS_VERSION}　HMG {version}")
 
     def reject(self):
-        if self.publish:
-            self.cancelled = True
-            self.stop.setText("中止しています…")
-            self.stop.setEnabled(False)
+        if self.cancelled:
+            return
+        self.cancelled = True
+        self.log("中止を受け付けました。確定済みのデータは保持します。")
+        self.stop.setText("中止しています…")
+        self.stop.setEnabled(False)
+
+    def set_plan(self, plans):
+        self.plan_size = (
+            sum(d.archive is not None for plan in plans for d in plan),
+            sum(len(d.items) for plan in plans for d in plan),
+        )
+
+    def totals(self, zips, zip_total, done, total, result, current):
+        # Each import reports its own cumulative counts, including duplicate ZIPs.
+        self.counts[self.current_index] = (zips, done, result.imported, result.skipped, len(result.errors))
+        zips, done, imported, skipped, errors = map(sum, zip(*self.counts.values()))
+        zip_total, total = self.plan_size or (zip_total, total)
+        text = f"ZIP {zips:,}/{zip_total:,}　" if zip_total else ""
+        text += f"対象ファイル {done:,}/{total:,} 件処理済み"
+        if total:
+            text += f"（{done * 100 // total}%）"
+        text += f"　成功 {imported:,}　スキップ {skipped:,}　エラー {errors:,}"
+        self.overall.setText(text + ("\n" + current if current else ""))
+        self.log(text + ("　" + current if current else ""))
 
     def tick(self):
         self.elapsed.setText("経過時間　" + duration(monotonic() - self.start))
 
     def begin(self, label, index, total):
+        self.current_index = index
         self.current = f"{label}（{index}/{total}）"
         self.update_progress("準備中")
 
@@ -226,6 +254,8 @@ class JobProgress(QDialog):
                 lines.append(f"今回の増減　{'+' if delta > 0 else ''}{capacity(delta)}")
         except (OSError, ValueError) as error:
             self.errors.append(f"容量を確認できませんでした。{error}")
+        if self.overall.text():
+            lines.append(self.overall.text().splitlines()[0])
         lines.extend(self.results)
         if self.cancelled:
             lines.append("確定済みのデータは保存されています。")
@@ -243,6 +273,10 @@ class JobProgress(QDialog):
         self.close_log()
         if self.errors and not self.cancelled:
             title = f"{self.title}（エラーあり）"
+        self.summary = lines
+        if self.defer_success and not self.errors and not self.cancelled:
+            self.deleteLater()
+            return
         dialog = JobResult(self.parent(), title, "\n".join(lines), "\n".join(self.errors))
         dialog.exec()
         dialog.deleteLater()

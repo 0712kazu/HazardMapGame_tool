@@ -1,4 +1,7 @@
 import glob
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 import os
 import sqlite3
 import shutil
@@ -37,7 +40,8 @@ from constants import (
 from converter import job_progress, processing_data
 from converter.flood_import import import_flood_files
 from converter.landuse import import_landuse_2021
-from converter.seamless_import import import_vectors
+from converter.seamless_import import ImportResult, import_vectors, plan_inputs, _stamp
+from converter.zip_delivery import archive_folder, archive_zip, extract_member, file_hash
 from converter.sediment_tiles import import_sediment_files
 from converter.tsunami_import import import_surge_files, import_tsunami_files
 from ui.job_progress import JobProgress, JobResult
@@ -73,6 +77,9 @@ class Preprocessor:
             | Qt.WindowMaximizeButtonHint
         )
 
+        self.main.archive_after_import.toggled.connect(self.main.archive_folder.setEnabled)
+        self.main.archive_folder.lineEdit().setPlaceholderText("移動先（入力の外）／種類・年度ごとに保存")
+        self.options = {}
         self.main.pushButton_run_2.clicked.connect(self.run)
         self.main.pushButton_run_2.setText("マスターに取り込む")
         self.main.pushButton_publish.clicked.connect(self.publish_data)
@@ -183,26 +190,85 @@ class Preprocessor:
         if not selected:
             QMessageBox.information(self.main, "マスターの取り込み", "取り込むデータを選択してください。")
             return
+        chain = self.main.publish_after_import.isChecked()
+        archive = self.main.archive_after_import.isChecked()
+        destination = self.main.cache_folder.filePath()
+        archive_root = self.main.archive_folder.filePath()
+        names = {v[0]: k for k, v in processing_data.SOURCES.items()}
+        names["高潮"] = "a49"
+        keys = [names[label] for label, _, _ in selected]
         job = JobProgress(self.main, directory)
+        job.defer_success = chain
+        if chain:
+            job.step.setText("1/2　マスター取り込み → 処理用データ作成")
         with job.running():
             self.import_dialog = job
             try:
-                for index, (hazard, path, preprocess) in enumerate(selected, 1):
+                if chain:
+                    if processing_data.folder(directory) == processing_data.folder(destination):
+                        raise ValueError("マスターと処理用データの保存先を分けてください。")
+                    processing_data.status(directory, destination)
+                    with TemporaryDirectory(dir=destination):
+                        pass
+                if archive:
+                    if not archive_root or not Path(archive_root).is_absolute():
+                        raise ValueError("取り込み済みZIPの移動先を指定してください。")
+                    inputs = [Path(path).resolve() for _, path, _ in selected]
+                    if len(set(inputs)) != len(inputs):
+                        raise ValueError("ZIP移動時はデータの種類ごとに入力フォルダーを分けてください。")
+                    for path in inputs:
+                        archive_folder(path, archive_root)
+                    Path(archive_root).mkdir(parents=True, exist_ok=True)
+                    with TemporaryDirectory(dir=archive_root):
+                        pass
+                plans = []
+                for index, (hazard, path, _) in enumerate(selected, 1):
                     job.begin(hazard, index, len(selected))
+                    formats = (".shp",) if hazard in ("土地利用", "市区町村") else (".shp", ".geojson")
+                    plans.append(plan_inputs(path, hazard, formats, cancelled=lambda: job.cancelled))
+                    if job.cancelled:
+                        return
+                job.set_plan(plans)
+                items = [item for plan in plans for d in plan for item in d.items]
+                if items:
+                    overview = "・".join(label for label, _, _ in selected)
+                    if chain:
+                        overview += f" → 処理用 {destination}"
+                    if archive:
+                        overview += f" ／ ZIP移動先 {archive_root}"
+                    if not self._review(overview, items):
+                        job.cancelled = True
+                        return
+                for index, (hazard, path, preprocess) in enumerate(selected, 1):
+                    if job.cancelled:
+                        break
+                    job.begin(hazard, index, len(selected))
+                    if job.cancelled:
+                        break
                     job.log(f"入力　{path}")
+                    self.options = dict(deliveries=plans[index-1], progress=job.totals,
+                                        cancelled=lambda: job.cancelled,
+                                        archive_dir=(Path(archive_root) / Path(processing_data.SOURCES[keys[index-1]][1]).stem
+                                                     if archive else None))
                     try:
                         preprocess(path, directory)
                     except Exception as error:
                         job.log(f"{hazard} 取り込みエラー　{error}")
                         self.import_errors.append(f"{hazard} · {error}")
             finally:
+                self.options = {}
                 self.import_dialog = None
                 job.errors.extend(self.import_errors)
                 job.results.extend(self.seamless_processed)
-                job.results.append("処理用データは変更していません。必要に応じて手動で更新してください。")
+                if not chain or job.errors or job.cancelled:
+                    job.results.append("処理用データは変更していません。必要に応じて手動で更新してください。")
+        if chain and not job.errors and not job.cancelled:
+            self._publish(directory, destination, keys, job.summary)
 
     def _report_result(self, filename, result):
         message = f"{filename}　取り込み {result.imported}件、スキップ {result.skipped}件"
+        if result.archived:
+            message += f"、ZIP移動 {result.archived}件"
         if result.cancelled:
             message += "（取り込み中止）"
             if self.import_dialog:
@@ -243,47 +309,53 @@ class Preprocessor:
             if not dialog.exec():
                 return
             keys = [key for key, check in checks.items() if check.isChecked()]
-            job = JobProgress(self.main, destination, publish=True)
-            with job.running():
-                job.log(f"マスター　{master}")
-                try:
-                    for index, key in enumerate(keys, 1):
-                        label = processing_data.SOURCES[key][0]
-                        job.begin(label, index, len(keys))
-                        counts = processing_data.publish(master, destination, [key])
-                        job.results.append(f"{label}　作成・更新 {counts[label]}ファイル")
-                finally:
-                    self.main.hmg_data_generator._set_shikuchoson_csv_data()
+            self._publish(master, destination, keys)
         except Exception as error:
             dialog = JobResult(self.main, "処理用データ", "保存先とマスターを確認してください。", str(error))
             dialog.exec()
             dialog.deleteLater()
 
+    def _publish(self, master, destination, keys, summary=None):
+        job = JobProgress(self.main, destination, publish=True)
+        if summary:
+            job.step.setText("2/2　マスター取り込み完了 → 処理用データ作成")
+            job.results.extend(["", "マスター取り込み結果", *summary, "", "処理用データ"])
+        with job.running():
+            job.log(f"マスター　{master}")
+            try:
+                for index, key in enumerate(keys, 1):
+                    label = processing_data.SOURCES[key][0]
+                    job.begin(label, index, len(keys))
+                    counts = processing_data.publish(master, destination, [key])
+                    job.results.append(f"{label}　作成・更新 {counts[label]}ファイル")
+            finally:
+                self.main.hmg_data_generator._set_shikuchoson_csv_data()
+
     def preprocess_tochiriyou(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_LANDUSE_2021
-        result = import_landuse_2021(root_directory, output_directory, review=self._review)
+        result = import_landuse_2021(root_directory, output_directory, **self.options)
         self._report_result(filename, result)
 
     def preprocess_kozui(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_FLOOD
         path = os.path.join(output_directory, filename)
-        result = import_flood_files(root_directory, path, review=self._review)
+        result = import_flood_files(root_directory, path, **self.options)
         self._report_result(filename, result)
 
     def preprocess_sediments(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_SEDIMENTS
         output_path = os.path.join(output_directory, filename)
-        result = import_sediment_files(root_directory, output_path, review=self._review)
+        result = import_sediment_files(root_directory, output_path, **self.options)
         self._report_result(filename, result)
 
     def preprocess_tsunami(self, root_directory: str, output_directory: str):
         filename = SEAMLESS_FILE_TSUNAMI
         path = os.path.join(output_directory, filename)
-        result = import_tsunami_files(root_directory, path, review=self._review)
+        result = import_tsunami_files(root_directory, path, **self.options)
         self._report_result(filename, result)
 
     def _preprocess_polygons(self, root, directory, filename, hazard):
-        result = import_vectors(root, os.path.join(directory, filename), hazard, review=self._review)
+        result = import_vectors(root, os.path.join(directory, filename), hazard, **self.options)
         self._report_result(filename, result)
 
     def preprocess_jisuberi(self, root_directory: str, output_directory: str):
@@ -294,7 +366,7 @@ class Preprocessor:
 
     def preprocess_surge(self, root_directory: str, output_directory: str):
         path = os.path.join(output_directory, SEAMLESS_FILE_SURGE)
-        result = import_surge_files(root_directory, path, review=self._review)
+        result = import_surge_files(root_directory, path, **self.options)
         self._report_result(SEAMLESS_FILE_SURGE, result)
 
     def preprocess_earthquake(self, root_directory: str, output_directory: str):
@@ -304,19 +376,43 @@ class Preprocessor:
         self._preprocess_polygons(root_directory, output_directory, SEAMLESS_FILE_SLOPE, "傾斜度")
 
     def preprocess_shikuchoson(self, root_directory: str, output_directory: str):
-        extracted_dir = os.path.join(root_directory, "temp")
+        plans = self.options.get("deliveries") or plan_inputs(root_directory, "市区町村", (".shp",))
+        if len(plans) != 1 or len(plans[0].items) != 1 or plans[0].error:
+            raise ValueError("市区町村はShapefile一式を1組だけ指定してください。")
+        delivery = plans[0]
+        item, = delivery.items
+        archive = delivery.archive
+        result = ImportResult()
+        if self.import_dialog:
+            self.import_dialog.totals(0, int(bool(archive)), 0, 1, result, item.filename)
+        with TemporaryDirectory(dir=output_directory, prefix="city-") as directory:
+            path = item.path
+            if archive:
+                if _stamp(archive) != delivery.stamp:
+                    raise ValueError("確認後に市区町村ZIPが変更されました。")
+                digest = file_hash(archive)
+                with ZipFile(archive) as z:
+                    path = extract_member(z, item.variants[0], Path(directory) / "s")
+            if self.import_dialog and self.import_dialog.cancelled:
+                return
+            self._convert_city(path, directory)
+            if self.import_dialog and self.import_dialog.cancelled:
+                return
+            (Path(directory) / SEAMLESS_FILE_CITIES).replace(Path(output_directory) / SEAMLESS_FILE_CITIES)
+        result.imported = 1
+        try:
+            if archive and self.options.get("archive_dir"):
+                result.archived = int(archive_zip(
+                    archive, self.options["archive_dir"], item.year, digest, self.options["cancelled"]
+                ))
+        except (ValueError, OSError) as error:
+            result.add_error(str(error))
+        if self.import_dialog:
+            self.import_dialog.totals(int(bool(archive)), int(bool(archive)), 1, 1, result, "")
+        self._report_result(SEAMLESS_FILE_CITIES, result)
 
-        if not os.path.exists(extracted_dir):
-            unpack_zips_from_dir(root_directory, extracted_dir)
-        shapefiles = get_shapefiles_from_dir(root_directory)
-
-        if len(shapefiles) != 1:
-            error_message = "エラーが発生しました。\n\n"
-            error_message += "1 shapefile is required for shikuchoson\n"
-            error_message += str(len(shapefiles)) + " shapefiles found."
-            raise ValueError(error_message)
-
-        layer_name = os.path.splitext(os.path.basename(shapefiles[0]))[0]
+    def _convert_city(self, path, output_directory):
+        layer_name = '"' + path.stem.replace('"', '""') + '"'
         tmp_cities_file = os.path.join(output_directory, "tmp_cities.gpkg")
         # reproject to EPSG:3857 and order by GCODE
         sql = "SELECT ST_Union(geometry) AS geometry,* "
@@ -325,7 +421,7 @@ class Preprocessor:
         _city_conversion([
             "ogr2ogr", "-lco", "ENCODING=UTF-8", "-nln", "tmp_cities", "-t_srs", "EPSG:3857",
             "-f", "GPKG", "-nlt", "PROMOTE_TO_MULTI", "-dialect", "sqlite", "-sql", sql,
-            tmp_cities_file, shapefiles[0],
+            tmp_cities_file, str(path),
         ])
 
         # calculate bounding box and save to CSV
@@ -343,9 +439,6 @@ class Preprocessor:
         ])
         job_progress.report("市区町村を変換", 2, 2)
 
-        # remove tmp files
-        os.remove(tmp_cities_file)
-        self.seamless_processed.append(SEAMLESS_FILE_CITIES)
 
     def preprocess_custom(self, root_directory: str, output_directory: str):
         if self.main.custom_seamless_filename.text() == "":

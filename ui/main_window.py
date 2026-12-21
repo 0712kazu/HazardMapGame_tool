@@ -1,5 +1,6 @@
 import os
 
+from qgis.core import QgsSettings
 from qgis.PyQt import uic
 from qgis.PyQt.QtWidgets import QDialog, QGroupBox, QLabel
 
@@ -19,6 +20,9 @@ class MainWindow(QDialog):
         )
 
         self._set_workflow_labels()
+        master_key = "hazard_map_game_tool/master_folder"
+        self.FileWidgetSeamlessDir.setFilePath(QgsSettings().value(master_key, "", type=str))
+        self.FileWidgetSeamlessDir.fileChanged.connect(lambda path: QgsSettings().setValue(master_key, path))
         self.cache_folder.lineEdit().setPlaceholderText("作成先または index.json のあるフォルダー")
         self.cache_folder.setFilePath(cache_location.selected_folder())
         self.cache_folder.fileChanged.connect(cache_location.set_selected_folder)

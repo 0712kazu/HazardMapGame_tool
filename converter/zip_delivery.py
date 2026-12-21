@@ -2,11 +2,13 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
 import re
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from converter.job_progress import report
+from converter.job_progress import log_event, report
 
 
 SIDECARS = {".dbf", ".shx", ".prj", ".cpg", ".qpj"}
@@ -93,3 +95,52 @@ def extract_member(z, member, directory):
                 dst.write(block)
                 report()
     return directory / (stem + member.parts[0][0])
+
+
+def archive_folder(root, folder):
+    if not folder:
+        return None
+    target = Path(folder).resolve()
+    root = Path(root).resolve()
+    if root == target or root in target.parents or target in root.parents:
+        raise ValueError("archive は入力フォルダーの外に指定してください。")
+    return target
+
+
+def archive_zip(path, folder, year, digest, cancelled=lambda: False):
+    """Publish without replacing a namesake, including across volumes."""
+    if not year or year not in range(1900, 10000):
+        raise ValueError("年度不明のためZIPを入力側に残しました。")
+    if path.is_symlink():
+        raise ValueError("リンクのZIPは移動できません。")
+    dest = folder / str(year)
+    archive_folder(path.parent, dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / path.name
+    if target.exists():
+        raise FileExistsError(f"同名のため移動せず入力側に残しました: {target}")
+    with TemporaryDirectory(dir=dest, prefix="move-") as tmp:
+        staged = Path(tmp) / "copy.zip"
+        with path.open("rb") as src, staged.open("xb") as dst:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                if cancelled():
+                    return False
+                dst.write(block)
+                report()
+            dst.flush()
+            os.fsync(dst.fileno())
+        if file_hash(staged) != digest:
+            raise ValueError("ZIPコピーの内容が一致しません。")
+        if cancelled():
+            return False
+        if os.name == "nt":
+            staged.rename(target)  # Windows rename fails if the destination exists.
+        else:
+            os.link(staged, target)
+    if file_hash(path) != digest or file_hash(target) != digest:
+        raise ValueError("ZIPの移動前照合に失敗しました。元ファイルを残しました。")
+    if cancelled():
+        return False
+    path.unlink()
+    log_event(f"原本を移動　{path} → {target}")
+    return True

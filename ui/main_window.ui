@@ -460,6 +460,22 @@
     </layout>
         </widget>
        </item>
+       <item row="43" column="0">
+        <widget class="QCheckBox" name="publish_after_import">
+         <property name="text"><string>エラーがなければ続けて処理用データを作成・更新する</string></property>
+        </widget>
+       </item>
+       <item row="44" column="0">
+        <layout class="QHBoxLayout" name="archiveLayout">
+         <item><widget class="QCheckBox" name="archive_after_import">
+          <property name="text"><string>取り込み済みZIPを移動する</string></property>
+         </widget></item>
+         <item><widget class="QgsFileWidget" name="archive_folder">
+          <property name="enabled"><bool>false</bool></property>
+          <property name="storageMode"><enum>QgsFileWidget::GetDirectory</enum></property>
+         </widget></item>
+        </layout>
+       </item>
        <item row="45" column="0">
         <layout class="QHBoxLayout" name="horizontalLayout_2">
          <item>

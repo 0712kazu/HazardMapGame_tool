@@ -28,11 +28,17 @@ def review_import_sources(parent, hazard, sources):
     dialog.setWindowTitle(f"取り込み内容の確認 · {hazard}")
     layout = QVBoxLayout(dialog)
     layout.addWidget(QLabel("配布元・対象地域・公表年度を必要に応じて修正できます。年度の空欄は不明として保存します。"))
+    sources = sorted(sources, key=lambda row: not bool(row.warning))
+    warnings = sum(bool(row.warning) for row in sources)
+    if warnings:
+        layout.addWidget(QLabel(f"年度の相違 {warnings}件（先頭に表示）。修正後も該当ZIPは移動しません。"))
     table = _table(
-        ("元ファイル名", "配布元", "対象地域", "公表年度"),
-        [(source.filename, source.provider, source.region, source.year) for source in sources],
+        ("元ファイル名", "配布元", "対象地域", "公表年度", "種類・確認事項"),
+        [(source.filename, source.provider, source.region, source.year,
+          source.hazard + " " + source.warning) for source in sources],
     )
     for row in range(table.rowCount()):
+        table.item(row, 4).setFlags(table.item(row, 4).flags() & ~Qt.ItemIsEditable)
         table.item(row, 0).setFlags(table.item(row, 0).flags() & ~Qt.ItemIsEditable)
     layout.addWidget(table)
     buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -50,6 +56,10 @@ def review_import_sources(parent, hazard, sources):
                 year = int(year)
             else:
                 QMessageBox.warning(dialog, "公表年度の確認", "公表年度は西暦4桁か空欄で入力してください。")
+                table.setCurrentCell(row, 3)
+                return
+            if sources[row].warning and year is None:
+                QMessageBox.warning(dialog, "年度の相違", "ZIPと内部ファイルの年度を確認して入力してください。")
                 table.setCurrentCell(row, 3)
                 return
             changes.append((provider, region, year))

@@ -72,9 +72,9 @@ def _replace_landuse_sheet(target, item, _source):
     )
 
 
-def import_landuse_2021(root_directory, output_directory, *, review=None):
+def import_landuse_2021(root_directory, output_directory, *, review=None, **options):
     destination = Path(output_directory) / SEAMLESS_FILE_LANDUSE_2021
     return import_vectors(
         root_directory, destination, HAZARD, accepts=_accept_landuse,
-        before_append=_replace_landuse_sheet, formats=(".shp",), review=review,
+        before_append=_replace_landuse_sheet, formats=(".shp",), review=review, **options,
     )
