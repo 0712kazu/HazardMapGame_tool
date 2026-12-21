@@ -12,7 +12,7 @@ from osgeo import gdal, ogr
 from qgis.PyQt.QtCore import QLockFile
 
 from converter.job_progress import log_event, report
-from converter.import_history import already_imported, record_import
+from converter.import_history import already_imported, next_source_id, record_import
 from converter.inundation_categories import (
     STORM_SURGE_DEPTHS, flood_depth_fields, tsunami_category_depths, validate_categories,
 )
@@ -39,6 +39,7 @@ class ImportSource:
     region: str = ""
     year: Optional[int] = None
     source_crs: Optional[str] = None
+    source_id: Optional[int] = None
 
 
 @dataclass
@@ -65,12 +66,12 @@ def _metadata(path, archive):
             return "J-SHIS", "全国", int(quake.group(1))
         # River files put the inundation category before the year, unlike the ZIP name.
         match = re.match(
-            r"^(A31a)-\d{2}-(\d{4}|\d{2})_(\d{2})(?=_[a-z0-9]{10}_\d{2}\.)",
+            r"^(A31a?)-\d{2}-(\d{4}|\d{2})_(\d{2})(?=[_.-]|[a-z0-9]{8}[_.-])",
             name, re.IGNORECASE,
         )
         if match is None:
             match = re.match(
-                r"^(A(?:31[a-z]?|33|40|46|48|49)|L03-b|G04-d)[-_](\d{4}|\d{2})(?=[_.-]|$)"
+                r"^(A(?:31[a-z]?|33|40|46(?:-a)?|48|49)|L03-b|G04-d)[-_](\d{4}|\d{2})(?=[_.-]|$)"
                 r"(?:[_-](\d{2,4})(?!\d))?",
                 name, re.IGNORECASE,
             )
@@ -158,7 +159,31 @@ def _update_dataset(path):
     return dataset
 
 
-def _commit(destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify):
+def _master_sql(layer, item, text_fields):
+    """Attach provenance during translation, without a second pass over the master."""
+    names = {field.GetName().casefold() for field in layer.schema}
+    cast = text_fields(layer) if text_fields else set()
+    columns = []
+    for field in layer.schema:
+        name = field.GetName()
+        if name.casefold() in ("hmg_year", "hmg_source_id"):
+            continue  # Always use the reviewed metadata and this master's own ID.
+        quoted = '"' + name.replace('"', '""') + '"'
+        if name.casefold() == "fid":
+            alias = "source_fid"
+            while alias in names:
+                alias = "_" + alias
+            quoted += f' AS "{alias}"'
+        if name in cast:
+            quoted = f'CAST({quoted} AS CHARACTER(32)) AS {quoted}'
+        columns.append(quoted)
+    year = "CAST(NULL AS INTEGER)" if item.year is None else str(int(item.year))
+    columns.extend((f"{year} AS hmg_year", f"{item.source_id} AS hmg_source_id"))
+    table = layer.GetName().replace('"', '""')
+    return f'SELECT {", ".join(columns)} FROM "{table}"'
+
+
+def _commit(destination, source, item, hazard, temporary, text_fields, before_append, track_inundation, verify):
     lock = QLockFile(str(destination) + ".import.lock")
     lock.setStaleLockTime(0)
     if not lock.tryLock():
@@ -166,6 +191,8 @@ def _commit(destination, source, item, hazard, temporary, sql, before_append, tr
     try:
         if already_imported(destination, item.digest):
             return False
+        item.source_id = next_source_id(destination)
+        sql = _master_sql(source.GetLayer(), item, text_fields)
         if not destination.exists():
             # Build both data and history off to the side before publishing a new master.
             with TemporaryDirectory(dir=temporary) as directory:
@@ -239,7 +266,7 @@ def _validate_inundation_source(layer, hazard):
             validate_categories(hazard, field, counts[field], depths)
 
 
-def import_vectors(root_directory, destination, hazard, *, accepts=None, source_sql=None,
+def import_vectors(root_directory, destination, hazard, *, accepts=None, text_fields=None,
                    before_append=None, formats=(".shp", ".geojson"), review=None,
                    track_inundation=False, verify=None):
     root = Path(root_directory).resolve()
@@ -315,9 +342,8 @@ def import_vectors(root_directory, destination, hazard, *, accepts=None, source_
                 with _open_vector(item.path) as source:
                     if track_inundation:
                         _validate_inundation_source(source.GetLayer(), hazard)
-                    sql = source_sql(source, item) if source_sql else None
                     imported = _commit(
-                        destination, source, item, hazard, temporary, sql, before_append, track_inundation, verify,
+                        destination, source, item, hazard, temporary, text_fields, before_append, track_inundation, verify,
                     )
                 if imported:
                     log_event(f"取り込み確定　{item.filename}")

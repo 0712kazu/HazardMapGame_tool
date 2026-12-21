@@ -34,19 +34,9 @@ def _river_fields(layer):
                                   any(key[:-1] + digit in fields for digit in "5678"))]
 
 
-def _flood_sql(source, item):
-    layer = source.GetLayer()
+def _numeric_river_fields(layer):
     codes = set(_river_fields(layer))
-    codes.difference_update(f.GetName() for f in layer.schema if f.GetType() == ogr.OFTString)
-    if not codes:
-        return None
-    columns = []
-    for field in layer.schema:
-        name = field.GetName()
-        quoted = '"' + name.replace('"', '""') + '"'
-        columns.append(f'CAST({quoted} AS CHARACTER(32)) AS {quoted}' if name in codes else quoted)
-    table = layer.GetName().replace('"', '""')
-    return f'SELECT {", ".join(columns)} FROM "{table}"'
+    return {f.GetName() for f in layer.schema if f.GetName() in codes and f.GetType() != ogr.OFTString}
 
 
 def _backup_master(path):
@@ -118,5 +108,5 @@ def _verify_river_codes(source, target, layer_name, previous_fid):
 def import_flood_files(root_directory, output_path, *, review=None):
     return import_vectors(
         root_directory, output_path, "洪水", accepts=_accept_flood, review=review, track_inundation=True,
-        source_sql=_flood_sql, before_append=_prepare_river_fields, verify=_verify_river_codes,
+        text_fields=_numeric_river_fields, before_append=_prepare_river_fields, verify=_verify_river_codes,
     )

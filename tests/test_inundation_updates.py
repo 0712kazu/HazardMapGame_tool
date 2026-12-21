@@ -192,13 +192,25 @@ def test_surge_prepares_only_tokyo_tiles_and_reuses_unchanged_cache(qgis_app, tm
 
 def test_surge_append_to_legacy_master_keeps_unknown_year(qgis_app, tmp_path):
     from qgis.core import NULL
-    from converter.seamless_import import import_vectors
+    from contextlib import closing
+    import sqlite3
+    from converter.import_history import TABLE
+    from converter.seamless_import import _payload_digest
+    from converter.vector_import import translate_to_gpkg
 
     source = tmp_path / "input"
     source.mkdir()
     master = tmp_path / "a49_storm_surge.gpkg"
     _write(source / "A49-20_13.geojson", [_surge_feature(15553000, "3m以上5m未満")])
-    assert import_vectors(source, master, "高潮").imported == 1
+    # Simulate the legacy schema directly. All import_vectors paths now add provenance.
+    original = source / "A49-20_13.geojson"
+    translate_to_gpkg(master, str(original), master.stem, "高潮")
+    with closing(sqlite3.connect(master)) as db:
+        db.execute(f"""CREATE TABLE {TABLE}(sha256 TEXT PRIMARY KEY, hazard TEXT, provider TEXT,
+                   region TEXT, year INTEGER, filename TEXT, imported_at TEXT)""")
+        db.execute(f"INSERT INTO {TABLE} VALUES (?, '高潮', '', '', 2020, ?, '2020-01-01')",
+                   (_payload_digest(original), original.name))
+        db.commit()
     _write(source / "A49-25_13.geojson", [_surge_feature(15553100, "0.5m未満")])
     _write(source / "undated.geojson", [_surge_feature(15553200, "0.5m未満")])
     result = import_surge_files(source, master)

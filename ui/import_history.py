@@ -66,13 +66,14 @@ def show_import_history(parent, directory):
     history = import_history(directory)
     rows = [
         (hazard, provider or "不明", region or "不明", year if year is not None else "不明",
-         filename, datetime.fromisoformat(imported_at).astimezone().isoformat(timespec="seconds"))
-        for hazard, provider, region, year, filename, imported_at in history
+         filename, datetime.fromisoformat(imported_at).astimezone().isoformat(timespec="seconds"),
+         source_id, master)
+        for hazard, provider, region, year, filename, imported_at, source_id, master in history
     ]
     dialog = QDialog(parent)
     dialog.setWindowTitle("取り込み履歴")
     layout = QVBoxLayout(dialog)
-    layout.addWidget(QLabel(f"{len(rows)}件の取り込み記録があります。機能追加前のデータは元のマスターに保持されています。"))
+    layout.addWidget(QLabel(f"{len(rows)}件の取り込み記録があります。履歴IDはマスターごとに採番します。旧データで対応が不明な場合は空欄です。"))
     table = _table(CSV_COLUMNS, rows)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
