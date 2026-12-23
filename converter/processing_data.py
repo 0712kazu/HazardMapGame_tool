@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 from shutil import copyfile
 import sqlite3
+from tempfile import TemporaryDirectory
 from time import monotonic
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from qgis.core import (
     QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature, QgsFeatureRequest,
@@ -312,6 +314,64 @@ def publish(master, destination, keys, progress=lambda label, done, total: None)
             counts[label] = len(changed)
             work.cleanup()
         return counts
+    finally:
+        lock.unlock()
+
+
+def export_zip(directory, destination, *, custom_name="", progress=lambda *_: None):
+    """Save the published index and its files for ordinary use after extraction."""
+    root = folder(directory)
+    destination = Path(destination)
+    if destination.suffix.lower() != ".zip":
+        raise ValueError("拡張子が .zip の保存先を指定してください。")
+
+    lock = QLockFile(str(root / ".hmg.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        raise ValueError("処理用データを更新中、またはZIPを書き出し中です。")
+    try:
+        if any((root / ("work-" + key) / "commit.json").exists() for key in SOURCES):
+            raise ValueError("保存が未確定です。「処理用データを作成・更新」を再実行してください。")
+
+        layers = _index(root)["layers"]
+        index = root / "index.json"
+        members = {index: index.stat().st_size}
+        for key, layer in layers.items():
+            for tile, record in layer["files"].items():
+                members[_file(root, key, tile)] = record["size"]
+        if custom_name:
+            if "/" in custom_name or "\\" in custom_name or ":" in custom_name:
+                raise ValueError("追加災害にはファイル名だけを指定してください。")
+            custom = root / (custom_name if custom_name.endswith(".gpkg") else custom_name + ".gpkg")
+            if custom.is_file() and custom not in members:
+                members[custom] = custom.stat().st_size
+        if len(members) == 1:
+            raise ValueError("書き出せる処理用データがありません。")
+
+        total = sum(members.values())
+        done = 0
+        with TemporaryDirectory(prefix=".hmg-zip-", dir=destination.parent) as work:
+            pending = Path(work) / "data.zip"
+            with ZipFile(pending, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+                for path, size in members.items():
+                    name = path.relative_to(root).as_posix()
+                    progress(done, total, name)
+                    if path.resolve() != path or not path.is_file() or path.stat().st_size != size:
+                        raise ValueError(f"処理用データが不足または破損しています。\n{name}")
+                    stamp = _stamp(path)
+                    if stamp[-1] is not None:
+                        raise ValueError(f"編集中のデータがあります。編集を終了してください。\n{name}")
+                    start = done
+                    with path.open("rb") as source, archive.open(
+                        name, "w", force_zip64=size >= 1_000_000_000
+                    ) as member:
+                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                            member.write(block)
+                            done += len(block)
+                            progress(done, total, name)
+                    if done - start != size or _stamp(path) != stamp:
+                        raise ValueError(f"書き出し中にデータが変更されました。\n{name}")
+            pending.replace(destination)
     finally:
         lock.unlock()
 

@@ -1,10 +1,12 @@
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from qgis.core import QgsFeature, QgsGeometry, QgsRectangle, QgsVectorLayer
 
 from converter import flood_area, processing_data
-from converter.processing_data import ProcessingData, publish, status
+from converter.processing_data import ProcessingData, export_zip, publish, status
 
 
 def _slope(master, angle):
@@ -22,6 +24,57 @@ def _snapshot(root, *, published_only=False):
     return {p.relative_to(root): (p.stat().st_mtime_ns, p.read_bytes())
             for p in root.rglob("*") if p.is_file()
             and not (published_only and p.relative_to(root).parts[0] == "work-g04")}
+
+
+def test_export_zip_round_trip(qgis_app, tmp_path):
+    master, data, restored = (tmp_path / name for name in ("master", "data", "restored"))
+    for folder in (master, data, restored):
+        folder.mkdir()
+    _slope(master, 7)
+    publish(master, data, ["g04"])
+    (data / "work-g04").mkdir()
+    (data / "work-g04" / "staged.gpkg").write_bytes(b"incomplete")
+    (data / "master.gpkg").write_bytes(b"not published")
+    (data / "logs").mkdir()
+    (data / "logs" / "report.txt").write_bytes(b"not published")
+    (data / "custom.gpkg").write_bytes((data / "g04/g04_0_0_c.gpkg").read_bytes())
+    before = _snapshot(data)
+    destination = tmp_path / "data.zip"
+    export_zip(data, destination, custom_name="custom")
+    with ZipFile(destination) as archive:
+        assert set(archive.namelist()) == {
+            "index.json", "g04/g04_0_0_c.gpkg", "g04/g04_1_0_c.gpkg", "custom.gpkg",
+        }
+        archive.extractall(restored)
+    area = QgsRectangle(19950, 0, 20250, 100)
+    polygons = ProcessingData(restored).polygons("g04", area)
+    assert sorted(f["G04d_010"] for f in polygons.getFeatures()) == [5, 7]
+    assert (restored / "custom.gpkg").read_bytes() == before[Path("custom.gpkg")][1]
+    assert _snapshot(data) == before
+
+
+def test_export_zip_preserves_previous_archive_on_cancel_or_missing_tile(qgis_app, tmp_path):
+    master, data = tmp_path / "master", tmp_path / "data"
+    master.mkdir()
+    data.mkdir()
+    _slope(master, 7)
+    publish(master, data, ["g04"])
+    destination = tmp_path / "data.zip"
+    export_zip(data, destination)
+    original = destination.read_bytes()
+
+    def cancel(done, _total, _name):
+        if done:
+            raise InterruptedError()
+
+    with TestCase().assertRaises(InterruptedError):
+        export_zip(data, destination, progress=cancel)
+    (data / "g04/g04_0_0_c.gpkg").unlink()
+    with TestCase().assertRaisesRegex(ValueError, "g04_0_0_c[.]gpkg"):
+        export_zip(data, destination)
+    assert destination.read_bytes() == original
+    assert not list(tmp_path.glob(".hmg-zip-*"))
+    assert not (data / ".hmg.lock").exists()
 
 
 def test_manual_publish_and_independent_relocation(qgis_app, tmp_path):

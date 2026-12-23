@@ -7,11 +7,12 @@ import sqlite3
 import shutil
 import subprocess
 import csv
+from time import monotonic
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
-    QMessageBox, QPushButton, QVBoxLayout,
+    QMessageBox, QProgressDialog, QPushButton, QVBoxLayout,
 )
 
 from constants import (
@@ -83,6 +84,7 @@ class Preprocessor:
         self.main.pushButton_run_2.clicked.connect(self.run)
         self.main.pushButton_run_2.setText("マスターに取り込む")
         self.main.pushButton_publish.clicked.connect(self.publish_data)
+        self.main.pushButton_export_processing_zip.clicked.connect(self.export_processing_zip)
         history_button = QPushButton("取り込み履歴", self.main)
         history_button.setObjectName("pushButton_import_history")
         history_button.clicked.connect(self._show_import_history)
@@ -314,6 +316,65 @@ class Preprocessor:
             dialog = JobResult(self.main, "処理用データ", "保存先とマスターを確認してください。", str(error))
             dialog.exec()
             dialog.deleteLater()
+
+    def export_processing_zip(self):
+        directory = self.main.cache_folder.filePath()
+        try:
+            root = processing_data.folder(directory)
+            processing_data.ProcessingData(root)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self.main, "処理用データのZIP出力", str(error))
+            return
+
+        picker = QFileDialog(self.main, "処理用データのZIP保存先")
+        picker.setAcceptMode(QFileDialog.AcceptSave)
+        picker.setNameFilter("ZIP (*.zip)")
+        picker.setDefaultSuffix("zip")
+        picker.setDirectory(str(root.parent))
+        picker.selectFile(f"{root.name}.zip")
+        if not picker.exec():
+            return
+        destination = picker.selectedFiles()[0]
+
+        dialog = QProgressDialog("ZIPを書き出しています…", "中止", 0, 1000, self.main)
+        dialog.setWindowTitle("処理用データのZIP出力")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        last_update = 0.0
+
+        def progress(done, total, name):
+            nonlocal last_update
+            now = monotonic()
+            if now - last_update >= 0.1 or done == total:
+                dialog.setLabelText(f"ZIPを書き出しています…\n{name}")
+                dialog.setValue(done * 1000 // max(total, 1))
+                last_update = now
+            if dialog.wasCanceled():
+                raise InterruptedError()
+
+        error_message = None
+        try:
+            processing_data.export_zip(
+                root, destination,
+                custom_name=self.main.custom_hmg_seamlessfilename.text().strip(),
+                progress=progress,
+            )
+        except InterruptedError:
+            return
+        except (OSError, ValueError) as error:
+            error_message = str(error)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+        if error_message is not None:
+            QMessageBox.warning(self.main, "処理用データのZIP出力", error_message)
+            return
+        QMessageBox.information(
+            self.main, "処理用データのZIP出力",
+            f"保存しました。\n{destination}\n\n採点する端末で展開し、index.json のあるフォルダーを指定してください。",
+        )
 
     def _publish(self, master, destination, keys, summary=None):
         job = JobProgress(self.main, destination, publish=True)

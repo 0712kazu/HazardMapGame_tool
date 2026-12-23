@@ -504,6 +504,11 @@
           </widget>
          </item>
          <item>
+          <widget class="QPushButton" name="pushButton_export_processing_zip">
+           <property name="text"><string>処理用データをZIP出力</string></property>
+          </widget>
+         </item>
+         <item>
           <widget class="QPushButton" name="pushButton_cancel_2">
            <property name="text">
             <string>閉じる</string>
