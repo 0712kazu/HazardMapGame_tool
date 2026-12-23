@@ -1,0 +1,36 @@
+open(IN,"tochi.csv") || die "Can't open tochi.csv\n";
+open(GEN,">ttt.gen") || die "Can't open ttt.gen\n";
+open(CSV,">ttt.csv") || die "Can't open ttt.csv\n";
+$id=1;
+while(<IN>){
+	s/\s+$//;
+	s/\'//g;
+	@fld=split(/,/,$_);
+	$x1=substr($fld[0],2,2);
+	$y1=substr($fld[0],0,2);
+	$x2=substr($fld[0],5,1);
+	$y2=substr($fld[0],4,1);
+	$x3=substr($fld[0],7,1);
+	$y3=substr($fld[0],6,1);
+	$x4=substr($fld[0],9,1);
+	$y4=substr($fld[0],8,1);
+	$xmin=($x1+100)+($x2*450/3600)+($x3*45/3600)+($x4*4.5/3600);
+	$ymin=($y1*40/60)+($y2*300/3600)+($y3*30/3600)+($y4*3/3600);
+	$xmax=$xmin+(4.5/3600);
+	$ymax=$ymin+(3/3600);
+	$xcen=$xmin+(2.25/3600);
+	$ycen=$ymin+(1.5/3600);
+	print GEN "$id,$xcen,$ycen\n";
+	print GEN "$xmin,$ymin\n";
+	print GEN "$xmin,$ymax\n";
+	print GEN "$xmax,$ymax\n";
+	print GEN "$xmax,$ymin\n";
+	print GEN "$xmin,$ymin\n";
+	print GEN "end\n";
+	print CSV "$id,$fld[0],$fld[1]\n";
+	$id++;
+}
+print GEN "end\n";
+close(IN);
+close(GEN);
+close(CSV);

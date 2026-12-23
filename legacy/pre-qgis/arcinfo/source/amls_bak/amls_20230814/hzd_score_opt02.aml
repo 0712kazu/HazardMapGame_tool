@@ -1,0 +1,151 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../lay_all/mesh1 -cov ] &then &return ***** ../lay_all/mesh1 not found !
+&if ^ [ exists ../lay_all/mesh2 -cov ] &then &return ***** ../lay_all/mesh2 not found !
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if ^ [ exists ../%wdir%/%map%/meshf -cov ] &then &return ***** ../%wdir%/%map%/meshf not found !
+
+&call SCORE  /*採点
+
+&return
+
+
+/*********************
+&routine SCORE
+&type ****** %map% 採点
+
+/* ポリゴンの面積×値の合計
+&do lay &list opt02
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp poly 0.00000001
+    additem tmp.pat tmp.pat men 10 10 n 3
+    tables
+      sel tmp.pat
+      res id > 0
+      calc men = area * 10000000 * lank
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+
+&if [ exists meshf_o -cov ] &then kill meshf_o all
+&if [ exists ../%wdir%/%map%/meshf_o -cov ] &then kill ../%wdir%/%map%/meshf_o
+&if ^ [ exists ../%wdir%/%map%/meshf -cov ] &then &return ***** ../%wdir%/%map%/meshf not found !
+copy ../%wdir%/%map%/meshf meshf_o
+tables
+  sel meshf_o.pat
+  res id > 0
+  unload hzd_id.dat id init
+  q
+
+&s last = a48
+&do lay &list opt02
+  &sys perl hzd_score_%lay%.pl
+  &if [ exists tmp.dat -info ] &then killinfo tmp.dat
+  tables
+    def tmp.dat
+      id,4,4,i
+      %lay%,2,2,i
+      [ unquote ]
+    add from hzd_%lay%.csv
+    sort id
+   q
+  joinitem meshf_o.pat tmp.dat meshf_o.pat id %last% ordered
+  killinfo tmp.dat
+  &sys rm hzd_%lay%.dat
+  &sys rm hzd_%lay%.csv
+  &s last = %lay%
+&end
+&sys rm hzd_id.dat
+&s hzd_list = 'g04 b01 a31 a33 a40'
+tables
+  sel meshf_o.pat
+  unload tmp.dat id [ unquote %hzd_list% ] init
+  q
+pullitems meshf_o.pat meshf_o.pat
+  area
+  perimeter
+  meshf_o#
+  meshf_o-id
+  land_r
+  natu_r
+  id
+  hinan
+  hzd
+  hzd1
+  hzd2
+  p20
+  sum
+  &do lay &list [ unquote %hzd_list% ]
+    %lay%
+  &end
+  end
+tables
+  sel meshf_o.pat
+  res id > 0
+  calc hzd1 = 0
+  calc hzd2 = 0
+  calc sum = 0
+  &do lay &list [ unquote %hzd_list% ]
+    &if %lay% eq 'g04' &then calc hzd1 = hzd1 + %lay%
+    &if %lay% eq 'b01' &then calc hzd1 = hzd1 + %lay%
+    &if %lay% eq 'a30' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'a31' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'a33' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'a40' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'a46' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'a48' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'opt01' &then calc hzd2 = hzd2 + %lay%
+    &if %lay% eq 'opt02' &then calc hzd2 = hzd2 + %lay%
+  &end
+  &do lay &list [ unquote %hzd_list% ]
+    calc sum = sum + %lay%
+  &end
+  /* calc hzd = hzd1 + hzd2
+  &call HZD_LAND
+  q
+tables
+  sel meshf_o.pat
+  unload tmp.dat id,hzd init
+  q
+&sys perl hzd_score_lank.pl
+tables
+  def tmp.dat
+    id,4,4,i
+    lank,2,2,i
+    [ unquote ]
+  add from tmp.csv
+  sort id
+  q
+joinitem meshf_o.pat tmp.dat meshf_o.pat id id ordered
+killinfo tmp.dat
+&sys rm tmp.dat
+&sys rm tmp.csv
+&if [ exists ../%wdir%/%map%/meshf_o -cov ] &then kill ../%wdir%/%map%/meshf_o all
+copy meshf_o ../%wdir%/%map%/meshf_o
+kill meshf_o all
+&do hhh &list [ unquote %hzd_list% ]
+  &if [ exists hzd_%hhh%.dat -file ] &then &sys rm hzd_%hhh%.dat
+  &if [ exists hzd_%hhh%.csv -file ] &then &sys rm hzd_%hhh%.csv
+&end
+&return
+
+
+/***********************
+&routine HZD_LAND
+  calc hzd = 0
+  res hzd2 > 0 and land_r > 33.3
+  calc hzd = ( 100 / land_r ) * hzd2
+  asel
+  res hzd2 > 0 and land_r < 33.4
+  calc hzd = 3 * hzd2
+  asel
+  calc hzd = hzd + hzd1
+&return

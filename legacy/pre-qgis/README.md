@@ -5,6 +5,7 @@
 - `hzd_score.pl`: 災害別の中間データを枠ごとに集計し、件数または0〜6のランクをCSVへ出力する。
 - `readme.txt`: 当時の入出力と災害別集計方法のメモ。
 - [現行QGIS版との比較](../../doc/spec/legacy-perl-comparison.md)
+- [ArcInfo AML・Perl版の処理一式と架空の採点サンプル](arcinfo/README.md)
 
 ## 来歴
 

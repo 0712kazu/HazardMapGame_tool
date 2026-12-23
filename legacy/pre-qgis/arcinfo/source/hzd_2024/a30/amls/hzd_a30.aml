@@ -1,0 +1,54 @@
+precision d d
+
+&if ^ [ exists ../input/AppearancePoint_Gust.shp -file ] &then &return ***** ../input/AppearancePoint_Gust.shp not found !
+&if ^ [ exists ../input/DisappearancePoint_Gust.shp -file ] &then &return ***** ../input/DisappearancePoint_Gust.shp not found !
+&if [ exists a30_a -cov ] &then kill a30_a all
+&if [ exists a30_b -cov ] &then kill a30_b all
+&r shape2arc ../input/AppearancePoint_Gust a30_a
+&r shape2arc ../input/DisappearancePoint_Gust a30_b
+&if [ exists a30 -cov ] &then kill a30 all
+append a30 point none
+  a30_a
+  a30_b
+  end
+build a30 point
+kill a30_a all
+kill a30_b all
+&if [ exists tmp -cov ] &then kill tmp all
+project cover a30 tmp
+  input
+    projection geographic
+    units dd
+    datum jgd2000
+    parameters
+  output
+    projection lambert
+    units meter
+    datum jgd2000
+    parameters
+      33 0 0
+      39 0 0
+      136 0 0
+      36 0 0
+      0
+      0
+  end
+build tmp point
+&if [ exists tmpb -cov ] &then kill tmpb all
+buffer tmp tmpb # # 500 0.000000001 point
+&if [ exists tmpg -cov ] &then kill tmpg all
+project cover tmpb tmpg
+  output
+    projection geographic
+    units dd
+    datum jgd2000
+    parameters
+  end
+build tmpg poly
+&if [ exists ../all_dir/a30 -cov ] &then kill ../all_dir/a30 all
+copy tmpg ../all_dir/a30
+kill a30 all
+kill tmp all
+kill tmpb all
+kill tmpg all
+&return

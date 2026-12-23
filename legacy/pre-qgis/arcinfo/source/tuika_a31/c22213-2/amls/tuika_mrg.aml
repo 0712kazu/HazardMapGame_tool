@@ -1,0 +1,29 @@
+precision d d
+
+&args map
+
+&if ^ [ exists ../%map%/hzd_a31 -cov ] &then &return *****  ../%map%/hzd_a31 not found !
+&if ^ [ exists ../%map%/hzd_a31p -cov ] &then &return *****  ../%map%/hzd_a31p not found !
+&if ^ [ exists ../tuika/tuika_a31 -cov ] &then &return *****  ../tuika/tuika_a31 not found !
+&if ^ [ exists ../tuika/tuika_a31p -cov ] &then &return *****  ../tuika/tuika_a31p not found !
+
+w ../%map%
+
+&if [ exists hzd_a31_bak -cov ] &then kill  hzd_a31_bak all
+&if [ exists hzd_a31p_bak -cov ] &then kill  hzd_a31p_bak all
+rename hzd_a31 hzd_a31_bak
+rename hzd_a31p hzd_a31p_bak
+
+append hzd_a31 poly all
+  hzd_a31_bak
+  ../tuika/tuika_a31
+  end
+clean hzd_a31 # 0 0.000000001
+append hzd_a31p point all
+  hzd_a31p_bak
+  ../tuika/tuika_a31p
+  end
+build hzd_a31p point
+
+w ../amls
+&return

@@ -1,0 +1,6 @@
+precision d d
+&sys perl list.pl ../list/cities.csv meshf > tmp.aml
+&sys perl list.pl ../list/cents.csv meshf >> tmp.aml
+&r tmp
+&sys rm tmp.aml
+&return

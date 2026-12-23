@@ -1,0 +1,35 @@
+precision d d
+
+&args cov
+
+&if ^ [ exists %cov%_l.gen -file ] &then &return **** %cov%_l.gen
+&if ^ [ exists %cov%_c.gen -file ] &then &return **** %cov%_c.gen
+
+&if [ exists %cov% -cov ] &then kill %cov% all
+&if [ exists tmpl -cov ] &then kill tmpl all
+&if [ exists tmpp -cov ] &then kill tmpp all
+
+generate tmpl
+  input %cov%_l.gen
+  lines
+  q
+build tmpl line
+generate tmpp
+  input %cov%_c.gen
+  points
+  q
+build tmpp point
+
+arcedit
+  edit tmpp
+  ef arc
+  editd 0.1
+  nodesnap closest 0.0000000001
+  weedt 0
+  get tmpl
+  save
+  q
+kill tmpl all
+rename tmpp %cov%
+clean %cov% # 0 0.0000000001
+&return

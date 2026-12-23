@@ -1,0 +1,47 @@
+precision d d
+
+&call MAIN
+
+&return
+
+/*******************
+&routine MAIN
+  &s csvf = p20
+  &if ^ [ exists ../input/%csvf%.csv -file ] &then &return ***** ../input/%csvf%.csv not found !
+  &if [ exists ../all_dir/p20 -cov ] &then kill ../all_dir/p20 all
+  &if [ exists tmp -cov ] &then kill tmp all
+  &sys cp ../input/%csvf%.csv tmp.csv
+  &sys perl hzd_p20_gsi.pl
+  generate tmp
+    input p20.gen
+    points
+  q
+  build tmp point
+  tables
+    def tmp.dat
+      tmp-id,4,5,b
+      p20_001,5,5,c
+      p20_002,30,30,c
+      p20_003,30,30,c
+      p20_004,150,150,c
+      p20_005,300,300,c
+      p20_006,1,1,i
+      p20_007,1,1,i
+      p20_008,1,1,i
+      p20_009,1,1,i
+      p20_010,1,1,i
+      p20_011,1,1,i
+      p20_012,1,1,i
+      p20_013,1,1,i
+      [ unquote ]
+    add from p20.csv
+    sort tmp-id
+    q
+  joinitem tmp.pat tmp.dat tmp.pat tmp-id tmp-id ordered
+  &sys rm tmp.csv
+  &sys rm p20.csv
+  &sys rm p20.gen
+&if [ exists ../all_dir/p20 -cov ] &then kill ../all_dir/p20 all
+copy tmp ../all_dir/p20
+kill tmp all
+&return

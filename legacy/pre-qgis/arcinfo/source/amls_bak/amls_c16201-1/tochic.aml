@@ -1,0 +1,28 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../lay_all/mesh2 -cov ] &then &return ***** ../lay_all/mesh2 not found !
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if [ exists ../%wdir%/%map%/tochi -cov ] &then kill ../%wdir%/%map%/tochi all
+
+&if [ exists tmp -cov ] &then kill tmp all
+clip ../lay_all/mesh2 ../%wdir%/%map%/waku tmp 
+tables
+  sel tmp.pat
+  res mesh2 > 0
+  unload tmp.dat mesh2 init
+  q
+kill tmp all
+&sys perl tochic.pl tmp.dat > tmpc.aml
+&r tmpc
+&sys rm tmpc.aml
+&sys rm tmp.dat
+clean tmp # 0 0.0000001
+clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/tochi
+kill tmp all
+&type ***** ../%wdir%/%map%/tochi cretating !
+&return

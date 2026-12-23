@@ -1,0 +1,12 @@
+precision d d
+/* &args map
+
+&do map &list c39205-1 c14201-1 c34105-1 c08212-1 c03209-1
+
+&r all_kobetu_opt %map%
+
+&type ***** %map% creating !
+
+&end
+
+&return

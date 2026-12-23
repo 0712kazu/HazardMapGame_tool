@@ -1,0 +1,50 @@
+precision d d
+
+&s bnd_a = ../input/01_tcg500k/bnd_a
+
+&if ^ [ exists %bnd_a%.shp -file ] &then &return ***** %bnd_a%.shp not found !
+&if [ exists ../lay_all/gyosei -cov ] &then kill ../lay_all/gyosei all
+&r shape2arc %bnd_a% gyosei
+copy gyosei ../lay_all/gyosei
+
+tables
+  sel gyosei.pat
+  res gcode > 0
+  unload tmp.csv gcode,kname,name1,name2 init
+  q
+kill gyosei all
+
+sort -n tmp.csv | uniq > tmp2.csv
+&sys perl start_quo.pl tmp2.csv > ../list/cities.csv
+&sys rm tmp.csv
+&sys rm tmp2.csv
+
+&if [ exists ../lay_all/cent -cov ] &then kill ../lay_all/cent all
+&if [ exists cent -cov ] &then kill cent all
+generate cent
+  input ../lay_all/cent.gen
+  points
+  q
+build cent point
+&sys sed '1d' ../lay_all/cent.csv > cent.csv
+tables
+  def cent.dat
+    cent-id,4,5,b
+    key,10,10,c
+    title,40,40,c
+    [ unquote ]
+  add from cent.csv
+  sort cent-id
+  q
+joinitem cent.pat cent.dat cent.pat cent-id cent-id ordered
+killinfo cent.dat
+&sys rm cent.csv
+copy cent ../lay_all/cent
+kill cent all
+&sys perl start_cent_list.pl ../lay_all/cent.csv > ../list/cents.csv
+
+&sys perl start_list.pl ../list/cities.csv start g > tmp.aml
+&sys perl start_list.pl ../list/cents.csv start c >> tmp.aml
+/*&r tmp
+&sys rm tmp.aml
+&return

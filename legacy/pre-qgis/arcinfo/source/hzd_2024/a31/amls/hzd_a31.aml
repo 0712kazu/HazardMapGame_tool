@@ -1,0 +1,49 @@
+/* input/<年次>/gens/<ランク別GEN>を2次メッシュ20mメッシュに反映させる
+/* 2次メッシュ20mメッシュポリゴン	m2_dir/<mesh2>/a31_<mesh2>
+/* 2次メッシュ20mメッシュポイント	m2_dir/<mesh2>/a31p_<mesh2>
+/* ポリゴンとポイントのIDは共通にする
+/* ポリゴンとポイントのとも同じ属性定義にする、VALUE,5,5,n,1
+
+&args dir gen
+
+precision d d
+
+&if ^ [ exists ../input/%dir%/gens/%gen%.gen -file ] &then &return ***** ../input/%dir%/gens/%gen%.gen not found !
+&if ^ [ exists ../input/%dir%/gens/%gen%.csv -file ] &then &return ***** ../input/%dir%/gens/%gen%.csv not found !
+&do lay &list tmp
+  &do kkk &list shp shx dbf prj
+    &if [ exists %lay%.%kkk% -file ] &then &sys rm %lay%.%kkk%
+  &end
+&end
+&if [ exists tmp -cov ] &then kill tmp all
+&sys gen2shpc ../input/%dir%/gens/%gen%.gen tmp.shp 1:lank:N:2
+&r shape2arc tmp tmp
+joinitem tmp.pat lank.tbl tmp.pat lank lank ordered
+dropitem tmp.pat tmp.pat lank
+&do lay &list tmp
+  &do kkk &list shp shx dbf prj
+    &if [ exists %lay%.%kkk% -file ] &then &sys rm %lay%.%kkk%
+  &end
+&end
+&if [ exists tmpm -cov ] &then kill tmpm all
+identity tmp mesh2 tmpm poly 0.000000001
+tables
+  sel tmpm.pat
+  res value2 > 0
+  unload tmp.dat mesh2 init
+  q
+sort tmp.dat | uniq > tmp.lst
+perl hzd_a31_mesh2.pl
+&r tmp
+kill tmpm all
+&sys rm tmp.dat
+&sys rm tmp.lst
+&sys rm tmp.aml
+kill tmp all
+
+&watch hzd_a31.log &append
+&type %dir% %gen% 
+/*&sys date
+&watch &off
+
+&return

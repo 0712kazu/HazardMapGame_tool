@@ -1,0 +1,21 @@
+precision d d
+&args mesh
+&if [ exists ../m1_dir/a40_%mesh% -cov ] &then kill ../m1_dir/a40_%mesh% all
+
+&s exck = 0
+&do ken &list 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+  &if [ exists ../pref_dir/w%ken%/a40_%mesh% -cov ] &then &s exck = 1
+&end
+
+&if %exck% = 1 &then &do
+  append ../m1_dir/a40_%mesh% poly all
+  &do ken &list 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+    &if [ exists ../pref_dir/w%ken%/a40_%mesh% -cov ] &then ../pref_dir/w%ken%/a40_%mesh%
+  &end
+  end
+  clean ../m1_dir/a40_%mesh% # 0 0.0000000001
+  &watch ck_apen.log &append
+  log ../m1_dir/a40_%mesh%
+  &watch &off
+&end
+&return

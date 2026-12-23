@@ -1,0 +1,62 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if [ exists ../%wdir%/%map%/meshf -cov ] &then kill ../%wdir%/%map%/meshf all
+&if [ exists meshf -cov ] &then kill meshf all
+&if [ exists mesh -cov ] &then kill mesh all
+copy ../%wdir%/%map%/mesh
+tables
+  sel mesh.pat
+  calc mesh-id = mesh# - 1
+  q
+idedit mesh
+additem mesh.pat mesh.pat id 4 4 i
+tables
+  sel mesh.pat
+/*  res land_r > 10 and natu_r < 100
+  res land_r > 10
+  calc id = mesh-id
+  q
+reselect mesh meshf
+  res id > 0
+  [ unquote ]
+  n
+  n
+build meshf
+kill mesh all
+tables
+  sel meshf.pat
+  res id > 0
+  unload tmp.dat id init
+  q
+&sys sort -n tmp.dat > tmp.srt
+&sys perl meshf.pl tmp.srt > tmp.csv
+tables
+  def meshf.dat
+    id,4,4,i
+    id2,4,4,i
+    [ unquote ]
+  add from tmp.csv
+  sort id
+  q
+joinitem meshf.pat meshf.dat meshf.pat id id ordered
+tables
+  sel meshf.pat
+  calc id = id2
+  q
+dropitem meshf.pat meshf.pat id2
+additem meshf.pat meshf.pat hinan 3 3 i
+additem meshf.pat meshf.pat hzd 3 3 i
+killinfo meshf.dat
+&sys rm tmp.dat
+&sys rm tmp.srt
+&sys rm tmp.csv
+copy meshf ../%wdir%/%map%/meshf
+kill meshf all
+&type ***** ../%wdir%/%map%/meshf end!
+&return

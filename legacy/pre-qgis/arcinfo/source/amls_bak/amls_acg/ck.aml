@@ -1,0 +1,313 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&call COV_CK
+&call MESHP
+&call MOE_MXD
+
+&type ****** %map% ck end !
+&return
+
+/**************************
+&routine COV_CK
+&do lay &list gyosei mesh waku tochi meshf meshfc
+  &if ^ [ exists ../%wdir%/%map%/%lay% -cov ] &then &type ***** ../%wdir%/%map%/%lay% not found !
+&end
+&return
+
+/**************************
+&routine MESHP
+&s scale = 25000
+&if %style% eq 'g' &then &call GYO_DESC
+&type %map% %scale%
+&s shift = [ calc %scale% * 0.012 ]
+&s cir = [ calc %scale% * 0.022 ]
+&if [ exists meshf -cov ] &then kill meshf all
+&if [ exists meshfc -cov ] &then kill meshfc all
+&if [ exists meshp -cov ] &then kill meshp1 all
+&if [ exists meshp1 -cov ] &then kill meshp1 all
+&if [ exists meshp2 -cov ] &then kill meshp2 all
+&if [ exists meshp3 -cov ] &then kill meshp3 all
+&if [ exists meshp4 -cov ] &then kill meshp3 all
+&if [ exists meshp5 -cov ] &then kill meshp3 all
+&if [ exists meshp6 -cov ] &then kill meshp3 all
+project cover ../%wdir%/%map%/meshf meshf
+  output
+  projection mercator
+  datum none
+  spheroid sphere
+  units meter
+  parameters 6378137 6378137
+    0 0 0
+    0 0 0
+    0
+    0
+end
+build meshf
+arcedit
+  edit meshf
+  ef label
+  sel all
+  put meshp
+  q
+kill meshf all
+build meshp point
+buffer meshp meshfc # # %cir% 0.001 point
+&if [ exists tmp -cov ] &then kill tmp all
+identity meshp meshfc tmp point
+pullitems tmp.pat tmp.dat
+  meshfc-id
+  id
+  lank
+  end
+tables
+  sel tmp.dat
+  sort meshfc-id
+  q
+joinitem meshfc.pat tmp.dat meshfc.pat meshfc-id meshfc-id ordered
+kill tmp all
+additem meshp.pat meshp.pat text 10 10 c
+copy meshp meshp1
+copy meshp meshp2
+copy meshp meshp3
+copy meshp meshp4
+copy meshp meshp5
+copy meshp meshp6
+tables
+  sel meshp.pat ;move '合計' to text
+  sel meshp3.pat;move '津波' to text
+  sel meshp4.pat;move '洪水' to text
+  sel meshp5.pat;move '土砂' to text
+  sel meshp6.pat;move '斜面' to text
+  q
+arcedit
+  edit meshp1
+  ef label
+  sel all
+  coo key
+  editd 0.00001
+  move
+    2,0,0
+    2,0,[ calc ( %shift% * 0.8 ) ]
+    [ quote ]
+  save
+  edit meshp2
+  ef label
+  sel all
+  move
+    2,0,0
+    2,0,[ calc ( ( %shift% * 0.8 ) * -1 ) ]
+    [ quote ]
+  save
+  edit meshp3
+  ef label
+  sel all
+  move
+    2,0,0
+    2,[ calc ( %shift% * -1 ) ],%shift%
+    [ quote ]
+  save
+  edit meshp4
+  ef label
+  sel all
+  move
+    2,0,0
+    2,%shift%,%shift%
+    [ quote ]
+  save
+  edit meshp5
+  ef label
+  sel all
+  move
+    2,0,0
+    2,[ calc ( %shift% * -1 ) ],[ calc ( %shift% * -1 ) ]
+    [ quote ]
+  save
+  edit meshp6
+  ef label
+  sel all
+  move
+    2,0,0
+    2,%shift%,[ calc ( %shift% * -1 ) ]
+    [ quote ]
+  save
+  coo mou
+  q
+build meshp1 point
+build meshp2 point
+build meshp3 point
+build meshp4 point
+build meshp5 point
+build meshp6 point
+&do lay &list meshp meshp1 meshp2 meshp3 meshp4 meshp5 meshp6
+  &if [ exists ../%wdir%/%map%/%lay% -cov ] &then kill ../%wdir%/%map%/%lay% all
+  project cover %lay% ../%wdir%/%map%/%lay%
+    output
+    projection geographic
+    units dd
+    datum none
+    spheroid sphere
+    parameters
+  end
+  build ../%wdir%/%map%/%lay% point
+  kill %lay% all
+&end
+&do lay &list meshfc
+  &if [ exists ../%wdir%/%map%/%lay% -cov ] &then kill ../%wdir%/%map%/%lay% all
+  project cover %lay% ../%wdir%/%map%/%lay%
+    output
+    projection geographic
+    units dd
+    datum none
+    spheroid sphere
+    parameters
+  end
+  build ../%wdir%/%map%/%lay% poly
+  kill %lay% all
+&end
+&return
+
+/**************************
+&routine MOE_MXD
+&do lay &list gyosei mesh waku tochi hzd_g04 hzd_b01
+  &do kkk &list shp shx dbf prj shp.xml
+    &if [ exists ../%wdir%/%map%/%lay%.%kkk% -file ] &then &sys rm ../%wdir%/%map%/%lay%.%kkk%
+  &end
+  arcshape ../%wdir%/%map%/%lay% poly ../%wdir%/%map%/%lay%
+  &sys cp jgd2000.prj ../%wdir%/%map%/%lay%.prj
+&end
+&do lay &list hzd_a30 hzd_a31 hzd_a33 hzd_a40 hzd_a46 hzd_a48 hzd_a49
+  &do kkk &list shp shx dbf prj shp.xml
+    &if [ exists ../%wdir%/%map%/%lay%.%kkk% -file ] &then &sys rm ../%wdir%/%map%/%lay%.%kkk%
+  &end
+  &r cov2reg_shp_%lay% ../%wdir%/%map%/%lay%
+  &sys cp jgd2000.prj ../%wdir%/%map%/%lay%.prj
+&end
+&do lay &list meshf meshfc
+  &do kkk &list shp shx dbf prj shp.xml
+    &if [ exists ../%wdir%/%map%/%lay%.%kkk% -file ] &then &sys rm ../%wdir%/%map%/%lay%.%kkk%
+  &end
+  &r cov2reg_shp ../%wdir%/%map%/%lay% id
+  &sys cp jgd2000.prj ../%wdir%/%map%/%lay%.prj
+&end
+&do lay &list meshp meshp1 meshp2 meshp3 meshp4 meshp5 meshp6 hzd_p20
+  &do kkk &list shp shx dbf prj shp.xml
+    &if [ exists ../%wdir%/%map%/%lay%.%kkk% -file ] &then &sys rm ../%wdir%/%map%/%lay%.%kkk%
+  &end
+  arcshape ../%wdir%/%map%/%lay% point ../%wdir%/%map%/%lay%
+  &sys cp jgd2000.prj ../%wdir%/%map%/%lay%.prj
+&end
+
+&sys cp ck.moe ../%wdir%/%map%/ck.moe
+&sys cp ck.mxd ../%wdir%/%map%/ck.mxd
+
+&do mmm &list HMG01_ans HMG02_base HMG06_g04 HMG09_a31 HMG10_a33 HMG11_a40
+  &sys cp %mmm%.mxd ../%wdir%/%map%/%mmm%.mxd
+&end
+
+&return
+
+
+/************************
+&routine GYO_DESC
+&if [ exists tmp_wm -cov ] &then kill tmp_wm all
+&r proj_geo2wm ../%wdir%/%map%/gyosei tmp_wm
+&describe tmp_wm
+&s xmin = [ calc [ calc [ round [ calc  %dsc$xmin% / 100 ] ] * 100 ] - 200 ]
+&s ymin = [ calc [ calc [ round [ calc  %dsc$ymin% / 100 ] ] * 100 ] - 200 ]
+&s xmax = [ calc [ calc [ round [ calc  %dsc$xmax% / 100 ] ] * 100 ] + 200 ]
+&s ymax = [ calc [ calc [ round [ calc  %dsc$ymax% / 100 ] ] * 100 ] + 200 ]
+&s xd = [ calc %xmax% - %xmin% ]
+&s yd = [ calc %ymax% - %ymin% ]
+&s xcen = [ calc %xmin% + ( %xd% / 2 ) ]
+&s ycen = [ calc %ymin% + ( %yd% / 2 ) ]
+/***** M
+&s type = M
+&s size = 6
+&if %xd% >= %yd% &then &do
+  &s xcol = 12
+  &s yrow = 8
+&end
+&if %xd% < %yd% &then &do
+  &s xcol = 8
+  &s yrow = 12
+&end
+&s xdis = [ calc %xd% / %xcol% ]
+&s ydis = [ calc %yd% / %yrow% ]
+&if %xdis% >= %ydis% &then &do
+  &s dis = %xdis%
+  &s xcolf = %xcol%
+  &s yrowf = [ calc [ truncate [ calc %yd% / %dis% ] ] + 1 ]
+&end
+&if %xdis% < %ydis% &then &do
+  &s dis = %ydis%
+  &s yrowf = %yrow%
+  &s xcolf = [ calc [ truncate [ calc %xd% / %dis% ] ] + 1 ]
+&end
+&s scale = [ calc ( %dis% * 100 ) / %size% ]
+/***** S
+&if %scale% < 25000 &then &do
+  &s type = S
+  &s size = 6
+  &s scale = 25000
+  &s dis = [ calc %size% * %scale% / 100 ]
+  &if %xd% >= %yd% &then &do
+    &s xcolf = 12
+    &s yrowf = 8
+  &end
+  &if %xd% < %yd% &then &do
+    &s xcolf = 8
+    &s yrowf = 12
+  &end
+&end
+/***** L
+&if %scale% > 40000 &then &do
+  &s type = L
+  &s size = 6
+  &if %xd% >= %yd% &then &do
+    &s xcol = 13
+    &s yrow = 9
+  &end
+  &if %xd% < %yd% &then &do
+    &s xcol = 9
+    &s yrow = 13
+  &end
+  &s xdis = [ calc %xd% / %xcol% ]
+  &s ydis = [ calc %yd% / %yrow% ]
+  &if %xdis% >= %ydis% &then &do
+    &s dis = %xdis%
+    &s xcolf = %xcol%
+    &s yrowf = [ calc [ truncate [ calc %yd% / %dis% ] ] + 1 ]
+  &end
+  &if %xdis% < %ydis% &then &do
+    &s dis = %ydis%
+    &s yrowf = %yrow%
+    &s xcolf = [ calc [ truncate [ calc %xd% / %dis% ] ] + 1 ]
+  &end
+  &s scale = [ calc ( %dis% * 100 ) / %size% ]
+  &if %scale% > 60000 &then &s type = LL
+&end
+&s xdf = [ calc %dis% * %xcolf% ]
+&s ydf = [ calc %dis% * %yrowf% ]
+&s xminf = [ calc %xcen% - ( %xdf% / 2 ) ]
+&s xmaxf = [ calc %xcen% + ( %xdf% / 2 ) ]
+&s yminf = [ calc %ycen% - ( %ydf% / 2 ) ]
+&s ymaxf = [ calc %ycen% + ( %ydf% / 2 ) ]
+&if %xd% >= %yd% &then &do
+  &s xdw = [ calc %scale% * 0.841 ]
+  &s ydw = [ calc %scale% * 0.594 ]
+&end
+&if %xd% < %yd% &then &do
+  &s ydw = [ calc %scale% * 0.841 ]
+  &s xdw = [ calc %scale% * 0.594 ]
+&end
+&s xminw = [ calc %xcen% - ( %xdw% / 2 ) ]
+&s xmaxw = [ calc %xcen% + ( %xdw% / 2 ) ]
+&s yminw = [ calc %ycen% - ( %ydw% / 2 ) ]
+&s ymaxw = [ calc %ycen% + ( %ydw% / 2 ) ]
+kill tmp_wm all
+&return

@@ -1,0 +1,95 @@
+precision d d
+&if [ exists mesh2 -cov ] &then kill mesh2 all
+&sys perl mesh2.pl
+generate mesh2
+  input mesh2.gen
+  polys
+  q
+clean mesh2 # 0 0.000000000001
+&if [ exists tmp.dat -info ] &then killinfo tmp.dat
+tables
+  def tmp.dat
+  mesh2-id,4,5,b
+  mesh2,6,6,i
+  m1,4,4,c
+  m2,2,2,c
+  [ unquote ]
+  add from mesh2.csv
+  sort mesh2-id
+  q
+joinitem mesh2.pat tmp.dat mesh2.pat mesh2-id mesh2-id ordered
+&sys rm mesh2.gen
+&sys rm mesh2.csv
+killinfo tmp.dat
+createlabels mesh2
+build mesh2
+
+&if [ exists tmp -cov ] &then kill tmp all
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+&if [ exists mesh2.shp -file ] &then &sys rm mesh2.shp
+&if [ exists mesh2.shx -file ] &then &sys rm mesh2.shx
+&if [ exists mesh2.dbf -file ] &then &sys rm mesh2.dbf
+copy mesh2 tmp
+polyregion tmp tmp2 foo
+arcedit
+  edit tmp2
+  editf region.foo
+  sel mesh2 = 0
+  &if [ show number select ] > 0 &then delete
+  save
+  q
+dropitem tmp2.patfoo tmp2.patfoo area
+dropitem tmp2.patfoo tmp2.patfoo perimeter
+dropitem tmp2.patfoo tmp2.patfoo foo#
+dropitem tmp2.patfoo tmp2.patfoo foo-id
+arcshape tmp2 region.foo mesh2.shp
+kill tmp all
+kill tmp2 all
+
+
+&if [ exists mesh1 -cov ] &then kill mesh1 all
+generate mesh1
+  input mesh1.gen
+  polys
+  q
+clean mesh1 # 0 0.000000000001
+&if [ exists tmp.dat -info ] &then killinfo tmp.dat
+tables
+  def tmp.dat
+  mesh1-id,4,5,b
+  mesh1,6,6,i
+  [ unquote ]
+  add from mesh1.csv
+  sort mesh1-id
+  q
+joinitem mesh1.pat tmp.dat mesh1.pat mesh1-id mesh1-id ordered
+&sys rm mesh1.gen
+&sys rm mesh1.csv
+killinfo tmp.dat
+createlabels mesh1
+build mesh1
+
+&if [ exists tmp -cov ] &then kill tmp all
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+&if [ exists mesh1.shp -file ] &then &sys rm mesh1.shp
+&if [ exists mesh1.shx -file ] &then &sys rm mesh1.shx
+&if [ exists mesh1.dbf -file ] &then &sys rm mesh1.dbf
+copy mesh1 tmp
+polyregion tmp tmp2 foo
+arcedit
+  edit tmp2
+  editf region.foo
+  sel mesh1 = 0
+  &if [ show number select ] > 0 &then delete
+  save
+  q
+dropitem tmp2.patfoo tmp2.patfoo area
+dropitem tmp2.patfoo tmp2.patfoo perimeter
+dropitem tmp2.patfoo tmp2.patfoo foo#
+dropitem tmp2.patfoo tmp2.patfoo foo-id
+arcshape tmp2 region.foo mesh1.shp
+kill tmp all
+kill tmp2 all
+
+
+&return

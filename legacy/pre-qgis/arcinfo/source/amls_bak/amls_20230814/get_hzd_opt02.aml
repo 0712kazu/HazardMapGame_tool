@@ -1,0 +1,113 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+
+&call OPT02	/*窪地率				値合計			全国(松戸のみ)
+
+&return
+
+
+/*********************
+&routine OPT02
+&type ****** %map% 窪地率
+&s lay = opt02
+&s ftype = poly
+&call ALL
+&return
+
+
+/*********************
+&routine ALL
+&s hdir = [ substr %lay% 1 5 ]
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if ^ [ exists ../hzd/%hdir%/all_dir/%lay% -cov ] &then &return ../hzd/%hdir%/all_dir/%lay% not found !
+&if %ftype% eq 'point' &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&if %ftype% eq 'line'  &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&if %ftype% eq 'poly'  &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&if [ exists ../%wdir%/%map%/ers -cov ] &then kill ../%wdir%/%map%/ers all
+reselect ../%wdir%/%map%/tochi ../%wdir%/%map%/ers
+  res tochi = 110 or tochi = 150
+  [ unquote ]
+  n
+  n
+build ../%wdir%/%map%/ers
+&if [ exists ../%wdir%/%map%/uni -cov ] &then kill ../%wdir%/%map%/uni all
+union ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/ers ../%wdir%/%map%/uni 0.00000001
+kill ../%wdir%/%map%/hzd_%lay% all
+w ../%wdir%/%map%/
+tables
+  sel uni.pat
+  res tochi > 0
+  calc lank = 0
+  asel
+  res lank > 0
+  calc lank = 3 - lank
+  q
+w ../../amls
+dissolve ../%wdir%/%map%/uni ../%wdir%/%map%/hzd_%lay% lank
+build ../%wdir%/%map%/hzd_%lay%
+kill ../%wdir%/%map%/ers all
+kill ../%wdir%/%map%/uni all
+
+&return
+
+
+/*********************
+&routine MESH1
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if [ exists tmp -cov ] &then kill tmp all
+clip ../lay_all/mesh1 ../%wdir%/%map%/waku tmp
+tables
+  sel tmp.pat
+  res mesh1 > 0
+  unload tmp.dat mesh1 init
+  q
+kill tmp all
+&sys perl get_hzd_apen1.pl %lay% %ftype%
+&r tmp
+&if %ftype% eq 'point' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&end
+&if %ftype% eq 'line' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&end
+&if %ftype% eq 'poly' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&end
+&sys rm tmp.dat
+&sys rm tmp.aml
+kill tmp all
+&return
+
+
+/*********************
+&routine MESH2
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if [ exists tmp -cov ] &then kill tmp all
+clip ../lay_all/mesh2 ../%wdir%/%map%/waku tmp
+tables
+  sel tmp.pat
+  res mesh2 > 0
+  unload tmp.dat mesh2 init
+  q
+kill tmp all
+&sys perl get_hzd_apen2.pl %lay% %ftype%
+&r tmp
+&if %ftype% eq 'point' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&end
+&if %ftype% eq 'line' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&end
+&if %ftype% eq 'poly' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&end
+&sys rm tmp.dat
+&sys rm tmp.aml
+kill tmp all
+&return

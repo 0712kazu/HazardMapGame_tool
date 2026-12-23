@@ -1,0 +1,23 @@
+&args cov
+&if [ exists tmp -cov ] &then kill tmp all
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+&if [ exists %cov%.shp -file ] &then &sys rm %cov%.shp
+&if [ exists %cov%.shx -file ] &then &sys rm %cov%.shx
+&if [ exists %cov%.dbf -file ] &then &sys rm %cov%.dbf
+copy %cov% tmp
+polyregion tmp tmp2 foo
+arcedit
+  edit tmp2
+  editf region.foo
+  sel a46_001 eq ''
+  &if [ show number select ] > 0 &then delete
+  save
+  q
+dropitem tmp2.patfoo tmp2.patfoo area
+dropitem tmp2.patfoo tmp2.patfoo perimeter
+dropitem tmp2.patfoo tmp2.patfoo foo#
+dropitem tmp2.patfoo tmp2.patfoo foo-id
+arcshape tmp2 region.foo %cov%.shp
+kill tmp all
+kill tmp2 all
+&return

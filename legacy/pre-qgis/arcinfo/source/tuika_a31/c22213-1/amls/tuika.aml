@@ -1,0 +1,100 @@
+precision d d
+
+&if [ exists ../tuika -dir ] &then rm -r ../tuika
+cw ../tuika
+
+&call APEN
+&call TUIKA
+&call MESH
+
+/* &if [ exists pol10 -cov ] &then kill pol10 all
+/* &if [ exists pnt10 -cov ] &then kill pnt10 all
+/* &if [ exists tuika -cov ] &then kill tuika all
+
+&return
+
+/*******************
+&routine APEN
+&if [ exists pol10 -cov ] &then kill pol10 all
+&if [ exists pnt10 -cov ] &then kill pnt10 all
+&sys perl apen.pl
+&r tmp
+&sys rm tmp.aml
+clean pol10 # 0 0.0000000001
+build pnt10 point
+&return
+
+/*******************
+&routine TUIKA
+&do fff &list a31t_l.gen a31t_p.gen a31t_p.csv
+  &if ^ [ exists ../edit/%fff% -file ] &then &return ****  ../edit/%fff%  not found !
+&end
+&sys cp ../edit/a31t_l.gen tuika_l.gen
+&sys cp ../edit/a31t_p.gen tuika_c.gen
+&sys sed -e '1d' ../edit/a31t_p.csv > tuika_c.csv
+&r gen2cov_poly tuika
+&if [ exists tuika.dat -info ] &then killinfo tuika.dat
+tables
+  def tuika.dat
+    tuika-id,4,5,b
+    vvv,5,5,n,1
+    [ unquote ]
+  add from tuika_c.csv
+  sort tuika-id
+  q
+joinitem tuika.pat tuika.dat tuika.pat tuika-id tuika-id ordered
+killinfo tuika.dat
+&sys rm tuika_l.gen
+&sys rm tuika_c.gen
+&sys rm tuika_c.csv
+&r label_node_ck tuika
+&return
+
+/*******************
+&routine MESH
+&if [ exists tmpp -cov ] &then kill tmpp all
+identity pnt10 tuika tmpp point
+tables
+  sel tmpp.pat
+  calc value = 0
+  res vvv > 0
+  calc value = vvv
+  q
+pullitems tmpp.pat tmpp.pat
+  area
+  perimeter
+  tmpp#
+  tmpp-id
+  code
+  lank
+  value
+  end
+reselect tmpp ../tuika/tuika_a31p point
+  res value > 0
+  [ unquote ]
+  n
+  n
+build ../tuika/tuika_a31p point
+pullitems tmpp.pat tmpp.dat
+  code
+  value
+  end
+tables
+  sel tmpp.dat
+  res value = 0
+  purge;y
+  sort code
+  q
+dropitem pol10.pat pol10.pat value
+joinitem pol10.pat tmpp.dat pol10.pat code code ordered
+dissolve pol10 ../tuika/tuika_a31 value
+build ../tuika/tuika_a31
+kill tmpp all
+&r cov2reg_shp ../tuika/tuika_a31 value
+copy ../tuika/tuika_a31p tmpp
+pullitems tmpp.pat tmpp.pat
+  value
+  end
+arcshape tmpp point ../tuika/tuika_a31p.shp
+kill tmpp all
+&return

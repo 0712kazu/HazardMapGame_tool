@@ -1,0 +1,18 @@
+precision d d
+&args city
+&s city2 = %city% + 100000
+&s city3 = [ substr %city2% 2 ]
+
+&if ^ [ exists ../cities/g%city3%/meshf -cov ] &then &return ***** ../cities/g%city3%/meshf not found !
+&if [ exists meshf -cov ] &then kill meshf all
+copy ../cities/g%city3%/meshf
+tables
+  sel meshf.pat
+  res id > 0
+  unload tmp.dat id init
+  q
+&sys perl maxid.pl %city% > ../list/max%city3%.lst
+&sys rm tmp.dat
+kill meshf all
+&type ***** %city% maxid end!
+&return

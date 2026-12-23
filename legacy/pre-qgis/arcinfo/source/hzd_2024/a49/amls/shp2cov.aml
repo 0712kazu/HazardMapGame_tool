@@ -1,0 +1,25 @@
+precision d d
+/* &do ken &list 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+&do ken &list 37
+  &if [ exists ../pref_dir/w%ken% -dir ] &then &sys rm -rf ../pref_dir/w%ken%
+  cw ../pref_dir/w%ken%
+  &do lay &list 20 22
+    &if ^ [ exists ../pref_dir/w%ken%/a49 -cov ] &then &do
+      &if [ exists ../input/a49-%lay%_%ken%.shp -file ] &then &do
+        &r shape2arc ../input/a49-%lay%_%ken% a49
+        joinitem a49.pat lank.tbl a49.pat a49_003 a49_003 ordered
+        pullitems a49.pat a49.pat
+          area
+          perimeter
+          a49#
+          a49-id
+          a49_003
+          value
+          end
+        copy a49 ../pref_dir/w%ken%/a49
+        kill a49 all
+      &end
+    &end
+  &end
+&end
+&return

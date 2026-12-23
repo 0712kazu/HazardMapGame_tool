@@ -1,0 +1,13 @@
+precision d d
+&if [ exists ../m3_dir -dir ] &then rm -r ../m3_dir
+&if [ exists m3_dir -dir ] &then rm -r m3_dir
+&sys mkdir m3_dir
+&sys mv m3_dir ../m3_dir
+
+&sys perl hzd_a31_m3.pl
+
+/* cat tmp_m3.aml
+&r tmp_m3
+
+&sys rm tmp_m3.aml
+&return

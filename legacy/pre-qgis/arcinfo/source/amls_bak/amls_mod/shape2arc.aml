@@ -1,0 +1,47 @@
+&args shape cov
+
+&if [null %cov%] &then
+  &return usage : &run shape2arc.aml <shapefile> <coverage>
+&type;&type Shapefile %cov%  Coverage %cov%;&type
+
+&if ^ [exists %shape%.shp -file] &then
+  &return usage : %shape%.shp not exists
+precision d d
+&if [exists %cov% -cov] &then
+  kill %cov% all
+shapearc %shape% %cov% s
+
+&if [exists %cov%.pats -info] &then
+  &sv type = poly
+&if [exists %cov%.rats -info] &then
+  &sv type = line
+&if ^ [exists %cov%.rats -info] &then
+ &if ^ [exists %cov%.pats -info] &then
+   &sv type = point
+
+/*point
+&if %type% eq point &then
+  build %cov% point
+
+/*line
+&if %type% eq line &then
+ &do
+  build %cov% line
+  joinitem %cov%.aat %cov%.rats %cov%.aat %cov%-id %cov%-id linear
+  dropitem %cov%.aat %cov%.aat;s#;s-id;end
+ &end
+
+/*poly
+&if %type% eq poly &then
+ &do
+  clean %cov% # 0 0.00000000000001
+  &if [exists o -info] &then
+    &type [delete o -info]
+  &if [exists %cov%r -cov] &then
+    kill %cov%r all
+  regionpoly %cov% %cov%r s o
+  kill %cov% all
+  rename %cov%r %cov%
+  dropitem %cov%.pat %cov%.pat;poly#;subclass;subclass#;rings_ok;rings_nok;end
+ &end
+&return

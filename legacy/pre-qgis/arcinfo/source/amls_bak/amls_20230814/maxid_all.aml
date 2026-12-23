@@ -1,0 +1,9 @@
+precision d d
+&sys perl list.pl ../list/cities.csv maxid > tmp.aml
+&r tmp
+&sys rm tmp.aml
+w ../list
+&sys cat max*.lst > maxid.csv
+&sys rm *.lst
+w ../amls
+&return

@@ -1,0 +1,50 @@
+precision d d
+
+&args mesh3
+
+&if [ exists %mesh3% -dir ] &then &sys rm -r %mesh3%
+&sys mkdir %mesh3%
+&sys mv %mesh3% ../m3_dir/%mesh3%
+
+&sys perl hzd_a31_mesh3.pl %mesh3%
+&if [ exists tmp -cov ] &then kill tmp all
+&if [ exists tmpp -cov ] &then kill tmpp all
+generate tmp
+  input mesh3.gen
+  polys
+  q
+clean tmp # 0 0.00000000001
+generate tmpp
+  input mesh3c.gen
+  points
+  q
+build tmpp point
+tables
+  def tmp.dat
+    tmp-id,4,5,b
+    code,12,12,c
+    [ unquote ]
+  add from mesh3.csv
+  q
+joinitem tmp.pat tmp.dat tmp.pat tmp-id tmp-id ordered
+tables
+  sel tmp.dat
+  alter tmp-id,tmpp-id,,,,,,,
+  q
+joinitem tmpp.pat tmp.dat tmpp.pat tmpp-id tmpp-id ordered
+killinfo tmp.dat
+
+additem tmp.pat tmp.pat lank 5 5 n 1
+additem tmp.pat tmp.pat value 5 5 n 1
+additem tmpp.pat tmpp.pat lank 5 5 n 1
+additem tmpp.pat tmpp.pat value 5 5 n 1
+
+copy tmp ../m3_dir/%mesh3%/pol%mesh3%
+copy tmpp ../m3_dir/%mesh3%/pnt%mesh3%
+kill tmp all
+kill tmpp all
+&sys rm mesh3.gen
+&sys rm mesh3c.gen
+&sys rm mesh3.csv
+
+&return

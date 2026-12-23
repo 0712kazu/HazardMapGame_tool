@@ -1,0 +1,169 @@
+/*******************************************
+/*
+/* ポリゴン数990000以下のポリゴンデータまで
+/* 1:ラベルなし
+/* 2:ラベルダブり
+/* 3:ダングル
+/*
+/*******************************************
+
+precision d d
+&args cov
+&if ^ [ exists %cov% -cov ] &then &return **** %cov% not found !!
+&if [ exists tmp1 -cov ] &then kill tmp1 all
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+&if [ exists tmp3 -cov ] &then kill tmp3 all
+&if [ exists tmp4 -cov ] &then kill tmp4 all
+&if [ exists err1 -cov ] &then kill err1 all
+&if [ exists err2 -cov ] &then kill err2 all
+&if [ exists err3 -cov ] &then kill err3 all
+&if [ exists err4 -cov ] &then kill err4 all
+&if [ exists tmp.dat -file ] &then &sys rm tmp.dat
+&if [ exists tmp.csv -file ] &then &sys rm tmp.csv
+&if [ exists err.gen -file ] &then &sys rm err.gen
+clean %cov% tmp1 0 0.000000001
+
+&call ERR3
+&call ERR1
+&call ERR2
+&call ERRM
+&return
+
+
+&routine ERR3
+/********* dangle error ck ! (Dangle:err3)
+
+build tmp1 node
+build tmp1 line
+tables
+  sel tmp1.aat
+  unload tmp.dat fnode# init
+  unload tmp.dat tnode#
+  q
+sort tmp.dat | uniq -u > tmp.csv
+nodepoint tmp1 tmp2
+tables
+  def tmp2.dat
+  tmp2#,4,5,b
+  [ unquote ]
+  add from tmp.csv
+  sort tmp2#
+  q
+additem tmp2.dat tmp2.dat ck 1 1 i
+tables
+  sel tmp2.dat
+  calc ck = 3
+  q
+joinitem tmp2.pat tmp2.dat tmp2.pat tmp2# tmp2-id ordered
+killinfo tmp2.dat
+reselect tmp2 tmp3 point
+  res ck = 3
+  [ unquote ]
+  n
+  n
+build tmp3 point
+rename tmp3 err3
+kill tmp2 all
+&return
+
+
+&routine ERR1
+/********* label error ck ! (No label:err1)
+
+createlabels tmp1 990001
+build tmp1
+arcedit
+  edit tmp1
+  ef label
+  sel tmp1-id > 990000
+  &if [ show number select ] > 0 &then put err1
+  q
+&if ^ [ exists err1 -cov ] &then create err1
+build err1 point
+additem err1.pat err1.pat ck 1 1 i
+tables
+  sel err1.pat
+  calc ck = 1
+  q
+pullitems err1.pat err1.pat
+  area
+  perimeter
+  err1#
+  err1-id
+  ck
+  end
+&return
+
+&routine ERR2
+/********* label error ck ! (Du Label:err2)
+
+arcedit
+  edit tmp1
+  ef label
+  sel all
+  &if [ show number select ] > 0 &then put tmp2
+  q
+build tmp2 point
+identity tmp2 tmp1 tmp3 point
+additem tmp3.pat tmp3.pat key 7 7 i
+tables
+  sel tmp3.pat
+  calc key = tmp1#
+  unload tmp.dat key init
+  q
+sort tmp.dat | uniq -d > tmp.csv
+tables
+  def tmp3.dat
+  key,7,7,i
+  [ unquote ]
+  add from tmp.csv
+  sort key
+  q
+additem tmp3.dat tmp3.dat ck 1 1 i
+tables
+  sel tmp3.dat
+  calc ck = 2
+  q
+joinitem tmp3.pat tmp3.dat tmp3.pat key tmp3-id ordered
+reselect tmp3 err2 point
+  res ck = 2
+  [ unquote ]
+  n
+  n
+build err2 point
+pullitems err2.pat err2.pat
+  area
+  perimeter
+  err2#
+  err2-id
+  ck
+  end
+&return
+
+&routine ERRM
+/********* Error merge
+
+append err4 point
+  err1
+  err2
+  err3
+  end
+build err4 point
+tables
+  sel err4.pat
+  calc err4-id = ck
+  q
+idedit err4 point
+
+ungenerate point err4 err.gen
+&if [ exists tmp1 -cov ] &then kill tmp1 all
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+&if [ exists tmp3 -cov ] &then kill tmp3 all
+&if [ exists tmp4 -cov ] &then kill tmp4 all
+&if [ exists err1 -cov ] &then kill err1 all
+&if [ exists err2 -cov ] &then kill err2 all
+&if [ exists err3 -cov ] &then kill err3 all
+&if [ exists err4 -cov ] &then kill err4 all
+&if [ exists tmp.dat -file ] &then &sys rm tmp.dat
+&if [ exists tmp.csv -file ] &then &sys rm tmp.csv
+&return

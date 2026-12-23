@@ -1,0 +1,9 @@
+precision d d
+&sys perl list.pl ../list/cities.csv ck > tmp.aml
+&sys perl list.pl ../list/cents.csv ck >> tmp.aml
+&if [ exists ck_cov.err -file ] &then &sys rm ck_cov.err
+&watch ck_cov.err
+&r tmp
+&watch &off
+&sys rm tmp.aml
+&return

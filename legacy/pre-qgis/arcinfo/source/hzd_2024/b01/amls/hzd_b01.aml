@@ -1,0 +1,96 @@
+precision d d
+
+&do map &list 3036 3622 3623 3624 3631 3641 3653 3724 3725 3741 3823 3824 3831 3841 3926 3927 3928 3942 4027 4028 4040 4042 4128 4129 4142 4229 4230 4328 4329 4429 4440 4529 4530 4531 4540 4629 4630 4631 4728 4729 4730 4731 4739 4740 4828 4829 4830 4831 4839 4928 4929 4930 4931 4932 4933 4934 4939 5029 5030 5031 5032 5033 5034 5035 5036 5038 5039 5129 5130 5131 5132 5133 5134 5135 5136 5137 5138 5139 5229 5231 5232 5233 5234 5235 5236 5237 5238 5239 5240 5332 5333 5334 5335 5336 5337 5338 5339 5340 5432 5433 5435 5436 5437 5438 5439 5440 5531 5536 5537 5538 5539 5540 5541 5636 5637 5638 5639 5640 5641 5738 5739 5740 5741 5839 5840 5841 5939 5940 5941 5942 6039 6040 6041 6139 6140 6141 6239 6240 6241 6243 6339 6340 6341 6342 6343 6439 6440 6441 6442 6443 6444 6445 6540 6541 6542 6543 6544 6545 6546 6641 6642 6643 6644 6645 6646 6647 6740 6741 6742 6747 6748 6840 6841 6842 6847 6848
+/* &do map &list 5239 5339
+  &call MAIN
+  &call POINT
+&end
+
+&return
+
+/*******************
+&routine MAIN
+  &type **** %map%
+  &s shpf = P-Y2023-MAP-MAX-TTL_MTTL-SHAPE-%map%
+  &if ^ [ exists ../input/%shpf%.shp -file ] &then &return ***** ../input/%shpf%.shp not found !
+  &if [ exists ../m1_dir/b01_%map% -cov ] &then kill ../m1_dir/b01_%map% all
+  &if [ exists tmp -cov ] &then kill tmp all
+  &sys cp ../input/%shpf%.shp tmp.shp
+  &sys cp ../input/%shpf%.shx tmp.shx
+  &sys cp ../input/%shpf%.dbf tmp.dbf
+  &r shape2arc tmp tmp
+  &if [ exists tmp2 -cov ] &then kill tmp2 all
+  reselect tmp tmp2
+    res code ne '' and tmp-id > 0
+    [ unquote ]
+    n
+    n
+  build tmp2
+  additem tmp2.pat tmp2.pat id 7 7 i
+  tables
+    sel tmp2.pat
+    calc id = tmp2-id
+    res tmp2-id > 0
+    unload tmp.dat id,t30_i60_ps init
+    q
+  &sys perl quo_cut.pl tmp.dat > tmp.csv
+  tables
+    def tmp.dat
+      tmp2-id,4,5,b
+      value,8,8,n,5
+      [ unquote ]
+    add from tmp.csv
+    sort tmp2-id
+    q
+  joinitem tmp2.pat tmp.dat tmp2.pat tmp2-id tmp2-id ordered
+  pullitems tmp2.pat tmp2.pat
+    area
+    perimeter
+    tmp2#
+    tmp2-id
+    value
+    end
+  copy tmp2 ../m1_dir/b01_%map%
+  kill tmp all
+  kill tmp2 all
+  &sys rm tmp.shp
+  &sys rm tmp.shx
+  &sys rm tmp.dbf
+  &sys rm tmp.dat
+  &sys rm tmp.csv
+&return
+
+
+/*******************
+&routine POINT
+  &type %map% POINT !
+  &if [ exists ../m1_dir/b01p_%map% -cov ] &then kill ../m1_dir/b01p_%map% all
+  &if ^ [ exists ../m1_dir/b01_%map% -cov ] &then &return ***** ../m1_dir/b01_%map% not found !
+  &sys perl mesh4.pl %map% > tmp.gen
+  &if [ exists tmpp -cov ] &then kill tmpp all
+  generate tmpp
+    input tmp.gen
+    points
+    q
+  build tmpp point
+  &if [ exists tmpp2 -cov ] &then kill tmpp2 all
+  identity tmpp ../m1_dir/b01_%map% tmpp2 point
+  kill tmpp all
+  reselect tmpp2 tmpp point
+    res b01_%map%-id > 0
+    [ unquote ]
+    n
+    n
+  build tmpp point
+  pullitems tmpp.pat tmpp.pat
+    area
+    perimeter
+    tmpp#
+    tmpp-id
+    value
+    end
+  kill tmpp2 all
+  copy tmpp ../m1_dir/b01p_%map%
+  kill tmpp all
+  &sys rm tmp.gen
+&return

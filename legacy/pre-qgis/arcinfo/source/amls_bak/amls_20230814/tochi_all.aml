@@ -1,0 +1,5 @@
+precision d d
+&sys perl list.pl ../list/tochi_mesh.csv tochi > tmp.aml
+&r tmp
+&sys rm tmp.aml
+&return

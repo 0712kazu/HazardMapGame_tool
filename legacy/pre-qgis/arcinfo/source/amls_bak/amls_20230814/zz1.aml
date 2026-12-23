@@ -1,0 +1,170 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../lay_all/mesh1 -cov ] &then &return ***** ../lay_all/mesh1 not found !
+&if ^ [ exists ../lay_all/mesh2 -cov ] &then &return ***** ../lay_all/mesh2 not found !
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if ^ [ exists ../%wdir%/%map%/meshf -cov ] &then &return ***** ../%wdir%/%map%/meshf not found !
+
+&call SCORE  /*採点
+
+&return
+
+
+/*********************
+&routine SCORE
+&type ****** %map% 採点
+/* 点の個数の合計
+&do lay &list p20
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp point
+    tables
+      sel tmp.pat
+      res id > 0
+      unload hzd_%lay%.dat id init
+      q
+    kill tmp all
+  &end
+&end
+/* 点の値の合計
+&do lay &list g04p b01p a31p
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp point
+    tables
+      sel tmp.pat
+      res id > 0
+      unload hzd_%lay%.dat id,value init
+      q
+    kill tmp all
+  &end
+&end
+/* ポリゴンの面積の合計
+&do lay &list a30 a33 a46 a48
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp poly 0.00000001
+    additem tmp.pat tmp.pat men 10 10 n 3
+    tables
+      sel tmp.pat
+      res id > 0
+      calc men = area * 10000000
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+/* ポリゴンの面積×値の合計
+&do lay &list a40
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp poly 0.00000001
+    additem tmp.pat tmp.pat men 10 10 n 3
+    tables
+      sel tmp.pat
+      res id > 0
+      calc men = area * 10000000 * value
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+&if [ exists meshf -cov ] &then kill meshf all
+&if ^ [ exists ../%wdir%/%map%/meshf -cov ] &then &return ***** ../%wdir%/%map%/meshf not found !
+copy ../%wdir%/%map%/meshf meshf
+tables
+  sel meshf.pat
+  res id > 0
+  unload hzd_id.dat id init
+  q
+&do ppp &list p20 g04p b01p a30 a31p a33 a40 a46 a48 join
+  &sys perl hzd_score_%ppp%.pl
+&end
+&if [ exists tmp.dat -info ] &then killinfo tmp.dat
+pullitems meshf.pat meshf.pat
+  area
+  perimeter
+  meshf#
+  meshf-id
+  land_r
+  natu_r
+  id
+  hinan
+  hzd
+  end
+tables
+  def tmp.dat
+    id,4,4,i
+    hinan2,3,3,i
+    hzd1,3,3,i
+    hzd2,3,3,i
+    [ unquote ]
+  add from hzd_join.csv
+  sort id
+  q
+joinitem meshf.pat tmp.dat meshf.pat id hzd ordered
+tables
+  sel meshf.pat
+  calc hinan = hinan2
+  calc hzd = 0
+  res hzd2 > 0 and land_r > 33.3
+  calc hzd = ( 100 / land_r ) * hzd2
+  asel
+  res hzd2 > 0 and land_r < 33.4
+  calc hzd = 3 * hzd2
+  asel
+  calc hzd = hzd + hzd1
+  q
+dropitem meshf.pat meshf.pat
+  hinan2
+  end
+killinfo tmp.dat
+tables
+  def tmp.dat
+    id,4,4,i
+    p20,2,2,i
+    sum,4,4,i
+    g04,2,2,i
+    b01,2,2,i
+    A30,2,2,i
+    A31,2,2,i
+    A33,2,2,i
+    A40,2,2,i
+    A46,2,2,i
+    A48,2,2,i
+    [ unquote ]
+  add from hzd_join_ck.csv
+  sort id
+  q
+joinitem meshf.pat tmp.dat meshf.pat id hzd2 ordered
+killinfo tmp.dat
+tables
+  sel meshf.pat
+  unload tmp.dat id,hzd init
+  q
+&sys perl hzd_score_lank.pl
+tables
+  def tmp.dat
+    id,4,4,i
+    lank,2,2,i
+    [ unquote ]
+  add from tmp.csv
+  sort id
+  q
+joinitem meshf.pat tmp.dat meshf.pat id id ordered
+killinfo tmp.dat
+&sys rm tmp.dat
+&sys rm tmp.csv
+kill ../%wdir%/%map%/meshf all
+copy meshf ../%wdir%/%map%/meshf
+kill meshf all
+&do hhh &list id p20 g04p b01p a30 a31p a33 a40 a46 a48 join
+  &if [ exists hzd_%hhh%.dat -file ] &then &sys rm hzd_%hhh%.dat
+  &if [ exists hzd_%hhh%.csv -file ] &then &sys rm hzd_%hhh%.csv
+&end
+&sys mv hzd_join_ck2.csv ../%wdir%/%map%/hzd.csv
+&sys rm hzd_join_ck.csv
+&return

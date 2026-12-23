@@ -1,0 +1,15 @@
+precision d d
+
+&call MAIN
+
+&return
+
+/*******************
+&routine MAIN
+&if ^ [ exists ../input/A48-21_all.shp -file ] &then &return ***** ../input/A48-21_all.shp not found !
+&if [ exists a48 -cov ] &then kill a48 all
+&r shape2arc ../input/A48-21_all a48
+&if [ exists ../all_dir/a48 -cov ] &then kill ../all_dir/a48 all
+copy a48 ../all_dir/a48
+kill a48 all
+&return

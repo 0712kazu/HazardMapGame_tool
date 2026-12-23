@@ -1,0 +1,87 @@
+&args mesh2
+
+precision d d
+
+&if ^ [ exists ../m2_dir/%mesh2% -dir ] &then cw ../m2_dir/%mesh2%
+&if ^ [ exists ../m2_dir/%mesh2%/a31p_%mesh2% -cov ] &then &do
+  &if [ exists ../m2_dir/%mesh2%/a31_%mesh2% -cov ] &then kill ../m2_dir/%mesh2%/a31_%mesh2% all
+  &call CREATE_MESH2
+  &goto FIN
+&end
+
+&if [ exists pol -cov ] &then kill pol all
+&if [ exists pnt -cov ] &then kill pnt all
+copy ../m2_dir/%mesh2%/a31p_%mesh2% pnt
+copy ../m2_dir/%mesh2%/a31_%mesh2% pol
+dropitem pol.pat pol.pat value
+kill ../m2_dir/%mesh2%/a31p_%mesh2% all
+kill ../m2_dir/%mesh2%/a31_%mesh2% all
+
+&call MOD
+
+&label FIN
+
+&return
+
+
+/*********************
+&routine CREATE_MESH2
+&type ****** ../m2_dir/%mesh2% 20m_mesh Creating !
+&if [ exists pol -cov ] &then kill pol all
+&if [ exists pnt -cov ] &then kill pnt all
+&if [ exists pnt.gen -file ] &then &sys rm pnt.gen
+&if [ exists pol.gen -file ] &then &sys rm pol.gen
+
+&sys perl hzd_a31_m20.pl %mesh2%
+generate pnt
+  input pnt.gen
+  points
+  q
+build pnt point
+additem pnt.pat pnt.pat value 5 5 n 1
+generate pol
+  input pol.gen
+  polys
+  q
+clean pol # 0 0.0000000001
+rm pnt.gen
+rm pol.gen
+
+&call MOD
+
+&return
+
+/*********************
+&routine MOD
+&type ****** ../m2_dir/%mesh2% 20m_mesh value modify !
+&if [ exists pnt2 -cov ] &then kill pnt2 all
+identity pnt tmp pnt2 point
+tables
+  sel pnt2.pat
+  res value < value2
+  calc value = value2
+  q
+pullitems pnt2.pat pnt2.pat
+  area
+  perimeter
+  pnt2#
+  pnt2-id
+  value
+  end
+pullitems pnt2.pat pnt2.dat
+  pnt2-id
+  value
+  end
+tables
+  sel pnt2.dat
+  alter pnt2-id,pol-id,,,,,,,
+  sort pol-id
+  q
+joinitem pol.pat pnt2.dat pol.pat pol-id pol-id ordered
+killinfo pnt2.dat
+copy pnt2 ../m2_dir/%mesh2%/a31p_%mesh2%
+copy pol ../m2_dir/%mesh2%/a31_%mesh2%
+kill pnt all
+kill pnt2 all
+kill pol all
+&return

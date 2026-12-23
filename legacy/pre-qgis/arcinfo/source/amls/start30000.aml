@@ -1,0 +1,238 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+&if %style% eq 'g' &then &call GYOSEI
+&if %style% eq 'c' &then &call CENT
+&watch ../list/%wdir%/%map%.lst
+&type %code%,%scale%,%type%,%size%cm,%xcolf%,%yrowf%,%dis%,%xdf%,%ydf%,%xminf%,%yminf%,%xmaxf%,%ymaxf%,%xdw%,%ydw%,%xminw%,%yminw%,%xmaxw%,%ymaxw%
+&watch &off
+&call MESH
+&call WAKU
+&if %style% eq 'c' &then &call CENT_GYO
+
+&return
+
+/********************
+&routine GYOSEI
+  &type ****** 市区町村処理 %code%
+  &if ^ [ exists ../%wdir%/%map% -workspace ] &then cw ../%wdir%/%map%
+  &if [ exists ../%wdir%/%map%/gyosei -cov ] &then kill ../%wdir%/%map%/gyosei all
+  &if [ exists ../%wdir%/%map%/waku -cov ] &then kill ../%wdir%/%map%/waku all
+  &if [ exists ../%wdir%/%map%/mesh -cov ] &then kill ../%wdir%/%map%/mesh all
+  reselect ../lay_all/gyosei ../%wdir%/%map%/gyosei
+    res gcode = %code%
+    [ unquote ]
+    n
+    n
+  build ../%wdir%/%map%/gyosei
+  &call GYO_DESC
+&return
+
+/********************
+&routine CENT
+  &type ****** 地点処理 %code%
+  &if ^ [ exists ../%wdir%/%map% -workspace ] &then cw ../%wdir%/%map%
+  &if [ exists ../%wdir%/%map%/gyosei -cov ] &then kill ../%wdir%/%map%/gyosei all
+  &if [ exists ../%wdir%/%map%/waku -cov ] &then kill ../%wdir%/%map%/waku all
+  &if [ exists ../%wdir%/%map%/mesh -cov ] &then kill ../%wdir%/%map%/mesh all
+  &if ^ [ exists ../lay_all/cent.gen -file ] &then &return ***** ../lay_all/cent.gen not found !
+  &if ^ [ exists ../lay_all/cent.csv -file ] &then &return ***** ../lay_all/cent.csv not found !
+  &if [ exists centp -cov ] &then kill centp all
+  &if [ exists cent -cov ] &then kill cent all
+  generate cent
+    input ../lay_all/cent.gen
+    points
+    q
+  build cent point
+  &sys sed '1d' ../lay_all/cent.csv > cent.csv
+  tables
+    def cent.dat
+      cent-id,4,5,b
+      key,10,10,c
+      title,40,40,c
+      [ unquote ]
+    add from cent.csv
+    sort cent-id
+    q
+  joinitem cent.pat cent.dat cent.pat cent-id cent-id ordered
+  killinfo cent.dat
+  &sys rm cent.csv
+  kill  ../lay_all/cent all
+  copy cent ../lay_all/cent
+  kill cent all
+  reselect ../lay_all/cent centp point
+    res key eq [ quote %code% ]
+    [ unquote ]
+    n
+    n
+  build centp point
+  &call CENT_DESC
+  kill centp all
+&return
+
+
+/************************
+&routine GYO_DESC
+&if [ exists tmp_wm -cov ] &then kill tmp_wm all
+&r proj_geo2wm ../%wdir%/%map%/gyosei tmp_wm
+&describe tmp_wm
+&s xmin = [ calc [ calc [ round [ calc  %dsc$xmin% / 100 ] ] * 100 ] - 200 ]
+&s ymin = [ calc [ calc [ round [ calc  %dsc$ymin% / 100 ] ] * 100 ] - 200 ]
+&s xmax = [ calc [ calc [ round [ calc  %dsc$xmax% / 100 ] ] * 100 ] + 200 ]
+&s ymax = [ calc [ calc [ round [ calc  %dsc$ymax% / 100 ] ] * 100 ] + 200 ]
+&s xd = [ calc %xmax% - %xmin% ]
+&s yd = [ calc %ymax% - %ymin% ]
+&s xcen = [ calc %xmin% + ( %xd% / 2 ) ]
+&s ycen = [ calc %ymin% + ( %yd% / 2 ) ]
+/***** M
+&s type = M
+&s size = 6
+&if %xd% >= %yd% &then &do
+  &s xcol = 12
+  &s yrow = 8
+&end
+&if %xd% < %yd% &then &do
+  &s xcol = 8
+  &s yrow = 12
+&end
+&s xdis = [ calc %xd% / %xcol% ]
+&s ydis = [ calc %yd% / %yrow% ]
+&if %xdis% >= %ydis% &then &do
+  &s dis = %xdis%
+  &s xcolf = %xcol%
+  &s yrowf = [ calc [ truncate [ calc %yd% / %dis% ] ] + 1 ]
+&end
+&if %xdis% < %ydis% &then &do
+  &s dis = %ydis%
+  &s yrowf = %yrow%
+  &s xcolf = [ calc [ truncate [ calc %xd% / %dis% ] ] + 1 ]
+&end
+&s scale = [ calc ( %dis% * 100 ) / %size% ]
+
+/***** S
+&if %scale% < 25000 &then &do
+  &s type = S
+  &s size = 6
+  &s scale = 25000
+  &s dis = [ calc %size% * %scale% / 100 ]
+  &if %xd% >= %yd% &then &do
+    &s xcolf = 12
+    &s yrowf = 8
+  &end
+  &if %xd% < %yd% &then &do
+    &s xcolf = 8
+    &s yrowf = 12
+  &end
+&end
+
+/***** L
+&if %scale% > 30000 &then &do
+  &s type = L
+  &s size = 6
+  &s scale = 30000
+  &s dis = [ calc %size% * %scale% / 100 ]
+  &if %xd% >= %yd% &then &do
+    &s xcolf = 12
+    &s yrowf = 8
+  &end
+  &if %xd% < %yd% &then &do
+    &s xcolf = 8
+    &s yrowf = 12
+  &end
+&end
+
+&s xdf = [ calc %dis% * %xcolf% ]
+&s ydf = [ calc %dis% * %yrowf% ]
+&s xminf = [ calc %xcen% - ( %xdf% / 2 ) ]
+&s xmaxf = [ calc %xcen% + ( %xdf% / 2 ) ]
+&s yminf = [ calc %ycen% - ( %ydf% / 2 ) ]
+&s ymaxf = [ calc %ycen% + ( %ydf% / 2 ) ]
+&if %xd% >= %yd% &then &do
+  &s xdw = [ calc %scale% * 0.841 ]
+  &s ydw = [ calc %scale% * 0.594 ]
+&end
+&if %xd% < %yd% &then &do
+  &s ydw = [ calc %scale% * 0.841 ]
+  &s xdw = [ calc %scale% * 0.594 ]
+&end
+&s xminw = [ calc %xcen% - ( %xdw% / 2 ) ]
+&s xmaxw = [ calc %xcen% + ( %xdw% / 2 ) ]
+&s yminw = [ calc %ycen% - ( %ydw% / 2 ) ]
+&s ymaxw = [ calc %ycen% + ( %ydw% / 2 ) ]
+kill tmp_wm all
+&return
+
+/************************
+&routine CENT_DESC
+&if [ exists tmp_wm -cov ] &then kill tmp_wm all
+&r proj_geo2wm centp tmp_wm
+&describe tmp_wm
+&s type = S
+&s size = 6
+&s scale = 25000
+&s dis = [ calc %size% * %scale% / 100 ]
+&s xcolf = 12
+&s yrowf = 8
+&s xdf = [ calc %dis% * %xcolf% ]
+&s ydf = [ calc %dis% * %yrowf% ]
+/* &s xcen = [ calc %dsc$xmin% + ( ( %dsc$xmax% - %dsc$xmin% ) / 2 ) - ( %dis% / 2 ) ]
+/* &s xcen = [ calc %dsc$xmin% + ( ( %dsc$xmax% - %dsc$xmin% ) / 2 ) - ( %dis% / 2 ) - 500 ]
+&s xcen = [ calc %dsc$xmin% + ( ( %dsc$xmax% - %dsc$xmin% ) / 2 ) + 375 ]
+/* &s ycen = [ calc %dsc$ymin% + ( ( %dsc$ymax% - %dsc$ymin% ) / 2 ) - ( %dis% / 2 ) ]
+&s ycen = [ calc %dsc$ymin% + ( ( %dsc$ymax% - %dsc$ymin% ) / 2 ) + 375 ]
+&s xminf = [ calc %xcen% - ( %xdf% / 2 ) ]
+&s xmaxf = [ calc %xcen% + ( %xdf% / 2 ) ]
+&s yminf = [ calc %ycen% - ( %ydf% / 2 ) ]
+&s ymaxf = [ calc %ycen% + ( %ydf% / 2 ) ]
+&s xdw = [ calc %scale% * 0.841 ]
+&s ydw = [ calc %scale% * 0.594 ]
+&s xminw = [ calc %xcen% - ( %xdw% / 2 ) ]
+&s xmaxw = [ calc %xcen% + ( %xdw% / 2 ) ]
+&s yminw = [ calc %ycen% - ( %ydw% / 2 ) ]
+&s ymaxw = [ calc %ycen% + ( %ydw% / 2 ) ]
+kill tmp_wm all
+&return
+
+/************************
+&routine MESH
+  &type ******* %map% MESH !
+  &if [ exists mesh -cov ] &then kill mesh all
+  generate mesh
+    grid
+    %xminf%,%yminf%
+    %xminf%,%ymaxf%
+    %dis%,%dis%
+    %yrowf%,%xcolf%
+    q
+  build mesh
+  &r proj_wm2geo mesh ../%wdir%/%map%/mesh
+  build ../%wdir%/%map%/mesh
+  kill mesh all
+&return
+
+
+/************************
+&routine WAKU
+  &type ******* %map% WAKU !
+  generate waku
+    grid
+    %xminw%,%yminw%
+    %xminw%,%ymaxw%
+    %xdw%,%ydw%
+    1,1
+    q
+  build waku
+  &r proj_wm2geo waku ../%wdir%/%map%/waku
+  build ../%wdir%/%map%/waku
+  kill waku all
+&return
+
+
+/************************
+&routine CENT_GYO
+  &type ******* %map% CENT_GYO !
+  clip ../lay_all/gyosei ../%wdir%/%map%/mesh ../%wdir%/%map%/gyosei poly 0.00000000001
+&return

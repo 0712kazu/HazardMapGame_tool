@@ -1,0 +1,46 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if ^ [ exists ../%wdir%/%map%/tochi -cov ] &then &return ***** ../%wdir%/%map%/tochi not found !
+&if [ exists mesh -cov ] &then kill mesh all
+copy ../%wdir%/%map%/mesh mesh
+&if [ exists tmp -cov ] &then kill tmp all
+identity ../%wdir%/%map%/tochi mesh tmp poly 0.0000001
+additem tmp.pat tmp.pat men 8 8 n 3
+tables
+  sel tmp.pat
+  res mesh-id > 0 and tochi > 0
+  calc men = area * 100000000
+  unload tmp.dat mesh-id,tochi,men init
+  q
+&sys perl mesh.pl tmp.dat > tmp.csv
+kill tmp all
+pullitems mesh.pat mesh.pat
+  area
+  perimeter
+  mesh#
+  mesh-id
+  end
+tables
+  def mesh.dat
+    mesh-id,4,5,b
+    land_r,5,5,n,1
+    natu_r,5,5,n,1
+    [ unquote ]
+  add from tmp.csv
+  sort mesh-id
+  q
+joinitem mesh.pat mesh.dat mesh.pat mesh-id mesh-id ordered
+killinfo mesh.dat
+&sys rm tmp.dat
+&sys rm tmp.csv
+kill ../%wdir%/%map%/mesh all
+copy mesh ../%wdir%/%map%/mesh
+kill mesh all
+&type ***** ../%wdir%/%map%/mesh ATTR end!
+&return

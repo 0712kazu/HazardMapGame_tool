@@ -1,0 +1,47 @@
+precision d d
+&args mesh
+
+&if [ exists tochi -cov ] &then kill tochi all
+
+&s in_shp = non
+&if [ exists ../../../0_data/02_tochi8/%mesh%/lt_point/lt-19-pnt100_%mesh%-jgd_fin.shp -file ] &then &s in_shp = ../../../0_data/02_tochi8/%mesh%/lt_point/lt-19-pnt100_%mesh%-jgd_fin
+&if [ exists ../../../0_data/02_tochi8/%mesh%/lt_point/lt-18-pnt100_%mesh%-jgd_fin.shp -file ] &then &s in_shp = ../../../0_data/02_tochi8/%mesh%/lt_point/lt-18-pnt100_%mesh%-jgd_fin
+&if [ exists ../../../0_data/02_tochi8/%mesh%/lt_point/lt-17-pnt100_%mesh%-jgd_fin.shp -file ] &then &s in_shp = ../../../0_data/02_tochi8/%mesh%/lt_point/lt-17-pnt100_%mesh%-jgd_fin
+&if [ exists ../../../0_data/02_tochi8/%mesh%/lt_point/lt-16-pnt100_%mesh%-jgd_fin.shp -file ] &then &s in_shp = ../../../0_data/02_tochi8/%mesh%/lt_point/lt-16-pnt100_%mesh%-jgd_fin
+
+&if %in_shp% eq 'non' &then &return ***** %mesh% lt_point not found!
+
+&r shape2arc %in_shp% tochi
+tables
+  sel tochi.pat
+  unload tochi.csv mesh,code init
+  q
+kill tochi all
+&sys perl tochi.pl
+&if [ exists ttt -cov ] &then kill ttt all
+generate tochi
+  input ttt.gen
+  polys
+  q
+clean tochi # 0 0.00000001
+tables
+  def tochi.dat
+  tochi-id,4,5,b
+  mesh,10,10,c
+  tochi,4,4,i
+  [ unquote ]
+  add from ttt.csv
+  sort tochi-id
+  q
+joinitem tochi.pat tochi.dat tochi.pat tochi-id tochi-id ordered
+killinfo tochi.dat
+&sys rm tochi.csv
+&sys rm ttt.gen
+&sys rm ttt.csv
+
+&if ^ [ exists ../smesh/s%mesh% -workspace ] &then cw ../smesh/s%mesh%
+&if [ exists ../smesh/s%mesh%/tochi -cov ] &then kill ../smesh/s%mesh%/tochi all
+copy tochi ../smesh/s%mesh%/tochi
+kill tochi all
+
+&return

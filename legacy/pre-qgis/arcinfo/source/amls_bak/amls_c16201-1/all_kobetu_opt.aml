@@ -1,0 +1,16 @@
+precision d d
+&args map
+
+&r start           %map%
+&r tochic          %map%
+&r mesh            %map%
+&r meshf           %map%
+&r get_hzd         %map%
+/* &r get_hzd_opt     %map%
+&r hzd_score       %map%
+&r hzd_score_opt   %map%
+&r ck              %map%
+&r ck_opt          %map%
+
+&type ***** %map% creating !
+&return

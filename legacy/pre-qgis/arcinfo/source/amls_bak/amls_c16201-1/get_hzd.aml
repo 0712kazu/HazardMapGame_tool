@@ -1,0 +1,187 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../lay_all/mesh1 -cov ] &then &return ***** ../lay_all/mesh1 not found !
+&if ^ [ exists ../lay_all/mesh2 -cov ] &then &return ***** ../lay_all/mesh2 not found !
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+
+&call P20  /*避難所				件数			全国
+&call G04  /*傾斜度				中心点平均		１次メッシュ
+&call B01  /*確率論的地震動予測	中心点平均		１次メッシュ
+&call A30  /*竜巻				面積合計		全国
+&call A31  /*洪水浸水想定区域	中心点平均		２次メッシュ
+&call A33  /*土砂災害警戒区域	面積合計		１次メッシュ
+&call A40  /*津波浸水想定区域	面積×値合計	１次メッシュ
+&call A46  /*地すべり防止区域	面積合計		全国
+&call A48  /*災害危険区域		面積合計		全国
+&call A49  /*高潮浸水想定区域	面積×値合計	１次メッシュ
+
+&return
+
+
+/*********************
+&routine P20
+&type ****** %map% 避難所
+&s lay = p20
+&s ftype = point
+&call ALL
+&return
+
+
+/*********************
+&routine G04
+&type ****** %map% 傾斜度
+&s lay = g04
+&s ftype = poly
+&call MESH1
+&s lay = g04p
+&s ftype = point
+&call MESH1
+&return
+
+
+/*********************
+&routine B01
+&type ****** %map% 確率論的地震動予測
+&s lay = b01
+&s ftype = poly
+&call MESH1
+&s lay = b01p
+&s ftype = point
+&call MESH1
+&return
+
+
+/*********************
+&routine A30
+&type ****** %map% 竜巻
+&s lay = a30
+&s ftype = poly
+&call ALL
+&return
+
+
+/*********************
+&routine A31
+&type ****** %map% 洪水浸水想定区域
+&s lay = a31
+&s ftype = poly
+&call MESH2
+&s lay = a31p
+&s ftype = point
+&call MESH2
+&return
+
+/*********************
+&routine A33
+&type ****** %map% 土砂災害警戒区域
+&s lay = a33
+&s ftype = poly
+&call MESH1
+&return
+
+
+/*********************
+&routine A40
+&type ****** %map% 津波浸水想定区域
+&s lay = a40
+&s ftype = poly
+&call MESH1
+&return
+
+
+/*********************
+&routine A46
+&type ****** %map% 地すべり防止区域
+&s lay = a46
+&s ftype = poly
+&call ALL
+&return
+
+/*********************
+&routine A48
+&type ****** %map% 災害危険区域
+&s lay = a48
+&s ftype = poly
+&call ALL
+&return
+
+
+/*********************
+&routine A49
+&type ****** %map% 高潮浸水想定区域
+&s lay = a49
+&s ftype = poly
+&call MESH1
+&return
+
+
+/*********************
+&routine ALL
+&s hdir = [ substr %lay% 1 3 ]
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if ^ [ exists ../hzd/%hdir%/all_dir/%lay% -cov ] &then &return ../hzd/%hdir%/all_dir/%lay% not found !
+&if %ftype% eq 'point' &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&if %ftype% eq 'line'  &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&if %ftype% eq 'poly'  &then clip ../hzd/%lay%/all_dir/%lay% ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&return
+
+
+/*********************
+&routine MESH1
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if [ exists tmp -cov ] &then kill tmp all
+clip ../lay_all/mesh1 ../%wdir%/%map%/waku tmp
+tables
+  sel tmp.pat
+  res mesh1 > 0
+  unload tmp.dat mesh1 init
+  q
+kill tmp all
+&sys perl get_hzd_apen1.pl %lay% %ftype%
+&r tmp
+&if %ftype% eq 'point' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&end
+&if %ftype% eq 'line' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&end
+&if %ftype% eq 'poly' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&end
+&sys rm tmp.dat
+&sys rm tmp.aml
+kill tmp all
+&return
+
+
+/*********************
+&routine MESH2
+&if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then kill ../%wdir%/%map%/hzd_%lay% all
+&if [ exists tmp -cov ] &then kill tmp all
+clip ../lay_all/mesh2 ../%wdir%/%map%/waku tmp
+tables
+  sel tmp.pat
+  res mesh2 > 0
+  unload tmp.dat mesh2 init
+  q
+kill tmp all
+&sys perl get_hzd_apen2.pl %lay% %ftype%
+&r tmp
+&if %ftype% eq 'point' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% point
+&end
+&if %ftype% eq 'line' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% line 0.0000001
+&end
+&if %ftype% eq 'poly' &then &do
+  clip tmp ../%wdir%/%map%/waku ../%wdir%/%map%/hzd_%lay% poly 0.0000001
+&end
+&sys rm tmp.dat
+&sys rm tmp.aml
+kill tmp all
+&return

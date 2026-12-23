@@ -1,0 +1,229 @@
+precision d d
+&args map
+&s style = [ substr %map% 1 1 ]
+&s code = [ substr %map% 2 ]
+&if %style% eq 'g' &then &s wdir = cities
+&if %style% eq 'c' &then &s wdir = cents
+
+&if ^ [ exists ../lay_all/mesh1 -cov ] &then &return ***** ../lay_all/mesh1 not found !
+&if ^ [ exists ../lay_all/mesh2 -cov ] &then &return ***** ../lay_all/mesh2 not found !
+&if ^ [ exists ../%wdir%/%map%/mesh -cov ] &then &return ***** ../%wdir%/%map%/mesh not found !
+&if ^ [ exists ../%wdir%/%map%/meshf -cov ] &then &return ***** ../%wdir%/%map%/meshf not found !
+
+&if [ exists meshf -cov ] &then kill meshf all
+copy ../%wdir%/%map%/meshf
+additem meshf.pat meshf.pat men 10 10 n 3
+additem meshf.pat meshf.pat rit 7 7 i
+tables
+  sel meshf.pat
+  res id > 0
+  calc men = area * 100000000
+  calc rit = 2250000 / men * 10000
+  q
+&call SCORE  /*採点
+&if [ exists meshf -cov ] &then kill meshf all
+
+&return
+
+
+/*********************
+&routine SCORE
+&type ****** %map% 採点
+/* 点の個数の合計
+&do lay &list p20
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp point
+    tables
+      sel tmp.pat
+      res id > 0
+      unload hzd_%lay%.dat id init
+      q
+    kill tmp all
+  &end
+&end
+/* 点の値の平均、値の合計
+&do lay &list b01p a31p
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp point
+    tables
+      sel tmp.pat
+      res id > 0
+      unload hzd_%lay%.dat id,value init
+      q
+    kill tmp all
+  &end
+&end
+/* 点の値の平均(G04:傾斜量の特殊処理、a33にかかるメッシュのvalueを0にする)
+&do lay &list g04p
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    identity ../%wdir%/%map%/hzd_%lay% ../%wdir%/%map%/meshf tmp point
+    &if [ exists tmp2 -cov ] &then kill tmp2 all
+    copy tmp tmp2
+    &if [ exists ../%wdir%/%map%/hzd_a33 -cov ] &then &do
+      kill tmp2 all
+      identity tmp ../%wdir%/%map%/hzd_a33 tmp2 point
+      tables
+        sel tmp2.pat
+        res a33_001 > 0;calc value = 0
+        q
+    &end
+    tables
+      sel tmp2.pat
+      res id > 0
+      unload hzd_%lay%.dat id,value init
+      q
+    kill tmp all
+    kill tmp2 all
+  &end
+&end
+/* ポリゴンの面積
+&do lay &list a30
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% meshf tmp poly 0.00000001
+    tables
+      sel tmp.pat
+      res id > 0 and inside = 100
+      calc men = area * rit * 10000
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+&do lay &list a33
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% meshf tmp poly 0.00000001
+    tables
+      sel tmp.pat
+      res id > 0 and a33_001 > 0
+      calc men = area * rit * 10000
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+&do lay &list a46
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% meshf tmp poly 0.00000001
+    tables
+      sel tmp.pat
+      res id > 0 and a46_001 ne ''
+      calc men = area * rit * 10000
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+&do lay &list a48
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% meshf tmp poly 0.00000001
+    tables
+      sel tmp.pat
+      res id > 0 and a48_004 > 0
+      calc men = area * rit * 10000
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+/* ポリゴンの面積×値の合計
+&do lay &list a40 a49
+  &if [ exists ../%wdir%/%map%/hzd_%lay% -cov ] &then &do
+    &if [ exists tmp -cov ] &then kill tmp all
+    identity ../%wdir%/%map%/hzd_%lay% meshf tmp poly 0.00000001
+    tables
+      sel tmp.pat
+      res id > 0
+      calc men = area * rit * 10000 * value
+      unload hzd_%lay%.dat id,men init
+      q
+    kill tmp all
+  &end
+&end
+
+tables
+  sel meshf.pat
+  res id > 0
+  unload hzd_id.dat id,land_r init
+  q
+
+/* typeの説明
+/*    number  件数
+/*    average 平均値
+/*    total   合計値
+/* landの説明
+/*    1 陸域補正あり
+/*    2 陸域補正なし
+
+&s hzd = p20 ;&s type = number ;&s land = 2;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = g04p;&s type = average;&s land = 2;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = b01p;&s type = average;&s land = 2;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a30 ;&s type = total  ;&s land = 2;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a31p;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a33 ;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a40 ;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a46 ;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a48 ;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&s hzd = a49 ;&s type = total  ;&s land = 1;&sys perl hzd_score.pl %hzd% %type% %land%
+&sys perl hzd_score_join.pl
+&if [ exists tmp.dat -info ] &then killinfo tmp.dat
+pullitems meshf.pat meshf.pat
+  area
+  perimeter
+  meshf#
+  meshf-id
+  land_r
+  natu_r
+  id
+  end
+tables
+  def tmp.dat
+    id,4,4,i
+    hzd,3,3,i
+    other,2,2,i
+    p20,2,2,i
+    g04,2,2,i
+    b01,2,2,i
+    A30,2,2,i
+    A31,2,2,i
+    A33,2,2,i
+    A40,2,2,i
+    A46,2,2,i
+    A48,2,2,i
+    A49,2,2,i
+    [ unquote ]
+  add from hzd_join.csv
+  sort id
+  q
+joinitem meshf.pat tmp.dat meshf.pat id id ordered
+killinfo tmp.dat
+tables
+  sel meshf.pat
+  unload tmp.dat id,hzd init
+  q
+&sys perl hzd_score_lank.pl
+tables
+  def tmp.dat
+    id,4,4,i
+    lank,2,2,i
+    [ unquote ]
+  add from tmp.csv
+  sort id
+  q
+joinitem meshf.pat tmp.dat meshf.pat id id ordered
+killinfo tmp.dat
+&sys rm tmp.dat
+&sys rm tmp.csv
+kill ../%wdir%/%map%/meshf all
+copy meshf ../%wdir%/%map%/meshf
+kill meshf all
+&do hhh &list id p20 g04p b01p a30 a31p a33 a40 a46 a48 a49
+  &if [ exists hzd_%hhh%.dat -file ] &then &sys rm hzd_%hhh%.dat
+/*  &if [ exists hzd_%hhh%.csv -file ] &then &sys rm hzd_%hhh%.csv
+&end
+&sys cat hzd_hed.csv hzd_join.csv > ../%wdir%/%map%/hzd.csv
+/* &sys rm hzd_join.csv
+&return

@@ -1,0 +1,81 @@
+&args mesh1
+
+precision d d
+
+&s x1 = [ substr %mesh1% 3 2 ]
+&s y1 = [ substr %mesh1% 1 2 ]
+&s xmin = [ calc %x1% + 100 ]
+&s xmax = [ calc %xmin% + 1 ]
+&s ymin = [ calc %y1% * 2 / 3 ]
+&s ymax = [ calc %ymin% + ( 2 / 3 ) ]
+&type ***** %mesh1%
+&type xmin = %xmin%
+&type xmax = %xmax%
+&type ymin = %ymin%
+&type ymax = %ymax%
+
+&if [ exists tmp -cov ] &then kill tmp all
+&s exck = 0
+&do ym2 &list 0 1 2 3 4 5 6 7
+  &do xm2 &list 0 1 2 3 4 5 6 7
+    &s mesh2 = %mesh1%%ym2%%xm2%
+    &if [ exists ../m2_dir/%mesh2%/a31p_%mesh2% -cov ] &then &s exck = 1
+  &end
+&end
+&if %exck% = 1 &then &do
+  append tmp point all
+    &do ym2 &list 0 1 2 3 4 5 6 7
+      &do xm2 &list 0 1 2 3 4 5 6 7
+        &s mesh2 = %mesh1%%ym2%%xm2%
+        &if [ exists ../m2_dir/%mesh2%/a31p_%mesh2% -cov ] &then ../m2_dir/%mesh2%/a31p_%mesh2%
+      &end
+    &end
+  end
+build tmp point
+tables
+  sel tmp.tic
+  purge;y
+  add
+    1;%xmin%;%ymin%
+    2;%xmin%;%ymax%
+    3;%xmax%;%ymax%
+    4;%xmax%;%ymin%
+    [ unquote ]
+  q
+&if [ exists tmp2 -cov ] &then kill tmp2 all
+create tmp2
+tables
+  sel tmp2.tic
+  add
+    1;0;0
+    2;0;4000
+    3;4000;4000
+    4;4000;0
+    [ unquote ]
+  q
+transform tmp tmp2
+build tmp2 point
+additem tmp2.pat tmp2.pat v 1 1 i
+tables
+  sel tmp2.pat
+  res value >  0.0;calc v = 1  /* 0.1-0.2
+  res value >  0.2;calc v = 2  /* 0.3-0.7
+  res value >  0.7;calc v = 3  /* 0.8-1.4
+  res value >  1.4;calc v = 4  /* 1.5-3.4
+  res value >  3.4;calc v = 5  /* 2.5-3.4
+  res value >  7.0;calc v = 6  /* 3.5-7.0
+  res value >  4.4;calc v = 7  /* 7.1-
+  q
+&if [ exists tmpg -grid ] &then kill tmpg all
+pointgrid tmp2 tmpg v
+  1;y;zero
+&if [ exists %mesh1%.tif -file ] &then &sys rm %mesh1%.tif
+&if [ exists %mesh1%.tfw -file ] &then &sys rm %mesh1%.tfw
+gridimage tmpg color.txt %mesh1%.tif tiff none
+&sys mv %mesh1%.tif mesh1_img/%mesh1%.tif
+&sys perl tfw.pl %mesh1%.tfw > mesh1_img/%mesh1%.tfw
+&sys rm %mesh1%.tfw
+kill tmp al
+kill tmp2 all
+kill tmpg all
+&return

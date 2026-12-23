@@ -1,0 +1,9 @@
+precision d d
+/* &args map
+
+&do map &list c22211-1 c16201-1
+
+&r all_kobetu      %map%
+
+&type ***** %map% creating !
+&return

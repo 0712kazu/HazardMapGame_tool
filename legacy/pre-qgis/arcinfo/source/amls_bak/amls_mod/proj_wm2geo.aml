@@ -1,0 +1,34 @@
+precision d d
+&args in cov
+
+&if ^ [ exists %in% -cov ] &then &return ***** %in% not found !
+&if [ exists %cov% -cov ] &then kill %cov% all
+project cover %in% %cov%
+  input
+  projection mercator
+  datum none
+  spheroid sphere
+  units meter
+  parameters 6378137 6378137
+    0 0 0
+    0 0 0
+    0
+    0
+  output
+  projection geographic
+  units dd
+  datum none
+  spheroid sphere
+  parameters
+end
+
+&if [exists %cov%.pats -info] &then
+  &s type = poly
+&if [exists %cov%.rats -info] &then
+  &s type = line
+&if ^ [exists %cov%.rats -info] &then
+  &if ^ [exists %cov%.pats -info] &then
+    &s type = point
+build %cov% %type%
+
+&return
