@@ -24,7 +24,7 @@ QGISプラグイン導入前の処理を確認するための資料。保管元�
 | [座標系定義](source/amls/jgd2000.prj) | 出力シェープファイルの座標系を定義。バックアップに付属する定義も同じ相対パスに保管 |
 | [採点CSVの列名](source/amls/hzd_hed.csv)、[地図シートのタイトル](source/amls/MXDタイトル.txt)、[MXDの出力設定メモ](source/amls/readme_HMG_MXD.txt) | 採点結果の列と、地図の出力・表示設定を確認 |
 
-AMLが参照するArcInfo INFO形式の `lank.tbl` は、保管したCSVに対応する実行環境側のテーブル。ArcInfoで再実行する場合は、当時のテーブル定義と文字コードに合わせて準備する。
+AMLが参照するArcInfo INFO形式の `lank.tbl` は、洪水・津波・高潮の実テーブルから値と列定義を抽出して保存した。津波では当時の入力用CSVと保存済みINFOに差がある。[INFOテーブルの実値・列定義と差分](info/)・[旧ツールの実行環境と再利用手順](reproduction.md)
 
 ## サンプルと収録範囲
 

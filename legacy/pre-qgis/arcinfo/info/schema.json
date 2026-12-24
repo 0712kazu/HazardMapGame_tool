@@ -1,0 +1,98 @@
+{
+  "a31": {
+    "table": "LANK.TBL",
+    "records": 18,
+    "record_width_bytes": 8,
+    "source_text_encoding": "ascii",
+    "fields": [
+      {
+        "name": "LANK",
+        "info_type": 30,
+        "width_bytes": 2,
+        "offset_1_based": 1,
+        "display_width": 2,
+        "decimal_places": null
+      },
+      {
+        "name": "VALUE2",
+        "info_type": 40,
+        "width_bytes": 5,
+        "offset_1_based": 3,
+        "display_width": 5,
+        "decimal_places": 1
+      }
+    ],
+    "original_data": {
+      "path": "hzd_2024/a31/amls/info/arc0003.dat",
+      "sha256": "a8d3b0450f695d8a3822001957caf8b920580e035889e5be41059c9b61af26e7"
+    },
+    "original_definition": {
+      "path": "hzd_2024/a31/amls/info/arc0003.nit",
+      "sha256": "44b4029aa7b4cdbdff2cf5f37e52d261eb2a9b36be824de85d43a44608eaa9dc"
+    }
+  },
+  "a40": {
+    "table": "LANK.TBL",
+    "records": 63,
+    "record_width_bytes": 46,
+    "source_text_encoding": "euc_jp",
+    "fields": [
+      {
+        "name": "A40_003",
+        "info_type": 20,
+        "width_bytes": 40,
+        "offset_1_based": 1,
+        "display_width": 40,
+        "decimal_places": null
+      },
+      {
+        "name": "VALUE",
+        "info_type": 40,
+        "width_bytes": 5,
+        "offset_1_based": 41,
+        "display_width": 5,
+        "decimal_places": 1
+      }
+    ],
+    "original_data": {
+      "path": "hzd_2024/a40/amls/info/arc0003.dat",
+      "sha256": "78059e640cd5773c839dd0abc2a2581d05f84a70da502ef96d72e31f743f0443"
+    },
+    "original_definition": {
+      "path": "hzd_2024/a40/amls/info/arc0003.nit",
+      "sha256": "3cf008c8d05b49033bbcd3782d748faa469066a6a546b5ce54b3d82a26344743"
+    }
+  },
+  "a49": {
+    "table": "LANK.TBL",
+    "records": 45,
+    "record_width_bytes": 46,
+    "source_text_encoding": "euc_jp",
+    "fields": [
+      {
+        "name": "A49_003",
+        "info_type": 20,
+        "width_bytes": 40,
+        "offset_1_based": 1,
+        "display_width": 40,
+        "decimal_places": null
+      },
+      {
+        "name": "VALUE",
+        "info_type": 40,
+        "width_bytes": 5,
+        "offset_1_based": 41,
+        "display_width": 5,
+        "decimal_places": 1
+      }
+    ],
+    "original_data": {
+      "path": "hzd_2024/a49/amls/info/arc0003.dat",
+      "sha256": "f21fdd2c557bba68b9b2224d4b618ec215355281eeb159182062da98df0358ad"
+    },
+    "original_definition": {
+      "path": "hzd_2024/a49/amls/info/arc0003.nit",
+      "sha256": "c5c86b1137bb7d2c596da99c9fc16b00b4ff19920c0e675ab96f1e0e10d7a7f8"
+    }
+  }
+}
