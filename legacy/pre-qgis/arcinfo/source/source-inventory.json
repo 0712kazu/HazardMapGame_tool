@@ -2302,5 +2302,95 @@
     "original_encoding": "UTF-8",
     "original_bytes": 819,
     "original_sha256": "737fa1ae32bb6c9cf686e9c764318b359544b3616bfb0af961159b48a9f3840e"
+  },
+  {
+    "path": "amls/MXDタイトル.txt",
+    "original_encoding": "CP932",
+    "original_bytes": 201,
+    "original_sha256": "166895b6427addcd877501951248a38a522a1b9f52f9a38bad6b4e605debdcec"
+  },
+  {
+    "path": "amls/hzd_hed.csv",
+    "original_encoding": "CP932",
+    "original_bytes": 218,
+    "original_sha256": "910f597892f4540d03956e36d24357cee1e88b43a57cd3aa10cdf99b1c573dbe"
+  },
+  {
+    "path": "amls/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "amls/readme_HMG_MXD.txt",
+    "original_encoding": "CP932",
+    "original_bytes": 276,
+    "original_sha256": "004e8485a02d60ce8366458adced223dea4b402d12e7d23abfaabd84d9ec258c"
+  },
+  {
+    "path": "amls_bak/amls_20230814/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "amls_bak/amls_20230814/jgd2011.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 145,
+    "original_sha256": "1761bb7f37f73fd0eb043175a78403ba37ff1066299987c116fd43bbd0057eae"
+  },
+  {
+    "path": "amls_bak/amls_acg/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "amls_bak/amls_c16201-1/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "amls_bak/amls_g23224/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "amls_bak/amls_mod/jgd2000.prj",
+    "original_encoding": "UTF-8",
+    "original_bytes": 168,
+    "original_sha256": "1a57d4f1596e49237fd31a40776677576c90acc9cadd0069a574c90d5f4da616"
+  },
+  {
+    "path": "hzd_2024/a31/amls/a31_lank.csv",
+    "original_encoding": "UTF-8",
+    "original_bytes": 158,
+    "original_sha256": "e215bd93bb7eb3a08d2c3471fdf1543b937a18cbbb2a2d255fd5a4e3ac1a1105"
+  },
+  {
+    "path": "hzd_2024/a31/amls_img/color.txt",
+    "original_encoding": "UTF-8",
+    "original_bytes": 120,
+    "original_sha256": "045b1b08621d96f352c6634b5c25a25cb52df133e7634ecf0c374a392e999db0"
+  },
+  {
+    "path": "hzd_2024/a40/amls/lank.csv",
+    "original_encoding": "CP932",
+    "original_bytes": 1343,
+    "original_sha256": "7dd9efd21d3acaa0b89f6b2468b2e797efc516b80036df48118afabef4d02900"
+  },
+  {
+    "path": "hzd_2024/a40/amls/lank_old.csv",
+    "original_encoding": "CP932",
+    "original_bytes": 1138,
+    "original_sha256": "fa59b1ba9c8f295a5a2d65aa0182c0ce39b783f1d53fc6ab23f8ee16c7eb3864"
+  },
+  {
+    "path": "hzd_2024/a49/amls/lank.csv",
+    "original_encoding": "CP932",
+    "original_bytes": 1044,
+    "original_sha256": "e368f5dc2fca3d083c6f412fed8a99ef76ea55de8d56bff620e0a07deee2355a"
   }
 ]
